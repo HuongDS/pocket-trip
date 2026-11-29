@@ -150,7 +150,7 @@ export function validateStoreData(
     return null;
   }
 
-  if (!Array.isArray(raw.trips) || raw.trips.length === 0) {
+  if (!Array.isArray(raw.trips)) {
     return null;
   }
 
@@ -181,6 +181,23 @@ export function validateStoreData(
   }
 
   const trips = raw.trips as Trip[];
+  if (trips.length === 0) {
+    return {
+      data: {
+        schemaVersion: 1,
+        activeTripId: "",
+        trips: [],
+        itineraryItems: raw.itineraryItems,
+        places: raw.places,
+        expenses: raw.expenses,
+        ...(Array.isArray(raw.members) ? { members: raw.members } : {}),
+        currentMemberIdByTrip: {},
+      },
+      hadDanglingActiveTrip:
+        typeof raw.activeTripId === "string" && raw.activeTripId.length > 0,
+    };
+  }
+
   const hasActiveTrip =
     typeof raw.activeTripId === "string" &&
     trips.some((trip) => trip.id === raw.activeTripId);

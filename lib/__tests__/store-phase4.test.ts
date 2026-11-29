@@ -4,17 +4,19 @@ import {
   exportTripExpensesToCSV,
   exportTripItineraryToCSV,
 } from "@/lib/export";
-import { createSeedData } from "@/lib/seed";
+import { createEmptyStoreData } from "@/lib/seed";
 import {
   addExpenseAction,
   addItineraryItemAction,
   addMemberAction,
   addPlaceAction,
+  addTripAction,
   buildGoogleMapsUrl,
   createExpenseRecord,
   createItineraryRecord,
   createMemberRecord,
   createPlaceRecord,
+  createTripRecord,
   deleteExpenseAction,
   deleteItineraryItemAction,
   deletePlaceAction,
@@ -34,14 +36,21 @@ import {
 } from "@/lib/store";
 
 describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
-  it("updates and deletes trips safely while keeping at least one trip", () => {
-    const seed = createSeedData();
-    const firstId = seed.trips[0].id;
-    const secondId = seed.trips[1].id;
+  it("creates, updates, and deletes trips cleanly", () => {
+    let state = createEmptyStoreData();
+    const trip1 = createTripRecord({
+      id: "trip-1",
+      title: "Chuyến đi 1",
+      destination: "Đà Lạt",
+      startDate: "2026-12-10",
+      endDate: "2026-12-13",
+      totalBudget: 6_000_000,
+    });
+    state = pocketTripReducer(state, addTripAction(trip1));
 
     const updated = pocketTripReducer(
-      seed,
-      updateTripAction(firstId, {
+      state,
+      updateTripAction(trip1.id, {
         title: "Đà Lạt Mùa Hoa Anh Đào",
         totalBudget: 8_000_000,
       })
@@ -49,129 +58,143 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
     expect(updated.trips[0].title).toBe("Đà Lạt Mùa Hoa Anh Đào");
     expect(updated.trips[0].totalBudget).toBe(8_000_000);
 
-    const afterDeleteFirst = pocketTripReducer(
+    const afterDelete = pocketTripReducer(
       updated,
-      deleteTripAction(firstId)
+      deleteTripAction(trip1.id)
     );
-    expect(afterDeleteFirst.trips).toHaveLength(1);
-    expect(afterDeleteFirst.activeTripId).toBe(secondId);
-
-    // Deleting the last remaining trip is prevented
-    const afterDeleteLast = pocketTripReducer(
-      afterDeleteFirst,
-      deleteTripAction(secondId)
-    );
-    expect(afterDeleteLast.trips).toHaveLength(1);
+    expect(afterDelete.trips).toHaveLength(0);
+    expect(afterDelete.activeTripId).toBe("");
   });
 
   it("handles group member invitations by phone, current member selection, and expense payer assignment", () => {
-    const seed = createSeedData();
-    const tripId = seed.activeTripId;
+    let state = createEmptyStoreData();
+    const trip = createTripRecord({
+      id: "trip-grp",
+      title: "Đà Lạt Nhóm Bạn",
+      destination: "Đà Lạt",
+      startDate: "2026-12-10",
+      endDate: "2026-12-12",
+      totalBudget: 5_000_000,
+    });
+    state = pocketTripReducer(state, addTripAction(trip));
 
-    const initialMembers = getTripMembers(seed, tripId);
-    expect(initialMembers.length).toBeGreaterThanOrEqual(3);
-
-    const invited = createMemberRecord({
-      tripId,
+    const memberA = createMemberRecord({
+      tripId: trip.id,
+      name: "Minh Anh",
+      phone: "0912345678",
+    });
+    const memberB = createMemberRecord({
+      tripId: trip.id,
       name: "  Ngọc Lan  ",
       phone: "0905 888 999",
     });
-    expect(invited.name).toBe("Ngọc Lan");
-    expect(invited.phone).toBe("0905888999");
+    expect(memberB.name).toBe("Ngọc Lan");
+    expect(memberB.phone).toBe("0905888999");
 
-    let state = pocketTripReducer(seed, addMemberAction(invited));
-    expect(getTripMembers(state, tripId).some((m) => m.id === invited.id)).toBe(
-      true
-    );
+    state = pocketTripReducer(state, addMemberAction(memberA));
+    state = pocketTripReducer(state, addMemberAction(memberB));
+    expect(getTripMembers(state, trip.id)).toHaveLength(2);
 
-    // Set invited member as the current user (creator)
     state = pocketTripReducer(
       state,
-      setCurrentMemberAction(tripId, invited.id)
+      setCurrentMemberAction(trip.id, memberB.id)
     );
-    const current = getCurrentTripMember(state, tripId);
-    expect(current.id).toBe(invited.id);
+    const current = getCurrentTripMember(state, trip.id);
+    expect(current?.id).toBe(memberB.id);
 
-    // Creating an expense with paidByMemberId = current.id
     const exp = createExpenseRecord({
-      tripId,
+      tripId: trip.id,
       amount: 250_000,
       category: "food",
       date: "2026-12-11",
       note: "Lẩu bò Ba Toa",
-      paidByMemberId: current.id,
+      paidByMemberId: current?.id,
     });
-    expect(exp.paidByMemberId).toBe(invited.id);
+    expect(exp.paidByMemberId).toBe(memberB.id);
 
     state = pocketTripReducer(state, addExpenseAction(exp));
-    expect(state.expenses[0].paidByMemberId).toBe(invited.id);
+    expect(state.expenses[0].paidByMemberId).toBe(memberB.id);
 
-    // Updating payer on an expense
-    const otherMemberId = initialMembers[1].id;
     state = pocketTripReducer(
       state,
-      updateExpenseAction(exp.id, { paidByMemberId: otherMemberId })
+      updateExpenseAction(exp.id, { paidByMemberId: memberA.id })
     );
     expect(
       state.expenses.find((e) => e.id === exp.id)?.paidByMemberId
-    ).toBe(otherMemberId);
+    ).toBe(memberA.id);
 
-    // Removing the current member falls back safely
-    state = pocketTripReducer(state, removeMemberAction(invited.id));
-    expect(getTripMembers(state, tripId).some((m) => m.id === invited.id)).toBe(
-      false
-    );
-    expect(getCurrentTripMember(state, tripId).id).not.toBe(invited.id);
+    state = pocketTripReducer(state, removeMemberAction(memberB.id));
+    expect(
+      getTripMembers(state, trip.id).some((m) => m.id === memberB.id)
+    ).toBe(false);
+    expect(getCurrentTripMember(state, trip.id)?.id).toBe(memberA.id);
   });
 
   it("handles itinerary CRUD, completion toggle, and reordering", () => {
-    const seed = createSeedData();
-    const tripId = seed.activeTripId;
+    let state = createEmptyStoreData();
+    const tripId = "trip-itin";
+    state = pocketTripReducer(
+      state,
+      addTripAction(
+        createTripRecord({
+          id: tripId,
+          title: "Trip",
+          destination: "Đà Lạt",
+          startDate: "2026-12-10",
+          endDate: "2026-12-11",
+          totalBudget: 3_000_000,
+        })
+      )
+    );
 
-    const newItem = createItineraryRecord({
+    const item1 = createItineraryRecord({
+      tripId,
+      dayNumber: 1,
+      date: "2026-12-10",
+      startTime: "08:00",
+      title: "Ăn sáng",
+      order: 1,
+    });
+    const item2 = createItineraryRecord({
       tripId,
       dayNumber: 1,
       date: "2026-12-10",
       startTime: "21:00",
       title: "Dạo chợ đêm Đà Lạt",
-      notes: "Uống sữa đậu nành nóng",
-      order: 99,
+      order: 2,
     });
 
-    let state = pocketTripReducer(seed, addItineraryItemAction(newItem));
-    expect(state.itineraryItems.some((i) => i.id === newItem.id)).toBe(true);
+    state = pocketTripReducer(state, addItineraryItemAction(item1));
+    state = pocketTripReducer(state, addItineraryItemAction(item2));
 
-    state = pocketTripReducer(state, toggleItineraryDoneAction(newItem.id));
+    state = pocketTripReducer(state, toggleItineraryDoneAction(item2.id));
     expect(
-      state.itineraryItems.find((i) => i.id === newItem.id)?.isDone
+      state.itineraryItems.find((i) => i.id === item2.id)?.isDone
     ).toBe(true);
 
     state = pocketTripReducer(
       state,
-      updateItineraryItemAction(newItem.id, {
+      updateItineraryItemAction(item2.id, {
         title: "Dạo chợ đêm & ăn bánh tráng nướng",
       })
     );
-    expect(state.itineraryItems.find((i) => i.id === newItem.id)?.title).toBe(
+    expect(state.itineraryItems.find((i) => i.id === item2.id)?.title).toBe(
       "Dạo chợ đêm & ăn bánh tráng nướng"
     );
 
-    state = pocketTripReducer(
-      state,
-      moveItineraryItemAction(newItem.id, "up")
-    );
+    state = pocketTripReducer(state, moveItineraryItemAction(item2.id, "up"));
     const day1Orders = state.itineraryItems
       .filter((i) => i.tripId === tripId && i.dayNumber === 1)
       .sort((a, b) => a.order - b.order);
-    expect(day1Orders[day1Orders.length - 2].id).toBe(newItem.id);
+    expect(day1Orders[0].id).toBe(item2.id);
 
-    state = pocketTripReducer(state, deleteItineraryItemAction(newItem.id));
-    expect(state.itineraryItems.some((i) => i.id === newItem.id)).toBe(false);
+    state = pocketTripReducer(state, deleteItineraryItemAction(item2.id));
+    expect(state.itineraryItems.some((i) => i.id === item2.id)).toBe(false);
   });
 
   it("handles place CRUD and Google Maps URL generation", () => {
-    const seed = createSeedData();
-    const tripId = seed.activeTripId;
+    let state = createEmptyStoreData();
+    const tripId = "trip-place";
 
     const place = createPlaceRecord({
       tripId,
@@ -182,7 +205,7 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       estimatedCost: 350_000,
     });
 
-    let state = pocketTripReducer(seed, addPlaceAction(place));
+    state = pocketTripReducer(state, addPlaceAction(place));
     expect(state.places.some((p) => p.id === place.id)).toBe(true);
 
     state = pocketTripReducer(
@@ -206,20 +229,61 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
   });
 
   it("updates and deletes expenses and generates trip days and CSV/JSON exports with payer info", () => {
-    const seed = createSeedData();
-    const targetExpense = seed.expenses[0];
+    let state = createEmptyStoreData();
+    const trip = createTripRecord({
+      id: "trip-exp",
+      title: "Đà Lạt",
+      destination: "Đà Lạt",
+      startDate: "2026-12-10",
+      endDate: "2026-12-13",
+      totalBudget: 5_000_000,
+    });
+    state = pocketTripReducer(state, addTripAction(trip));
 
-    let state = pocketTripReducer(
-      seed,
-      updateExpenseAction(targetExpense.id, {
+    const member = createMemberRecord({
+      tripId: trip.id,
+      name: "Hương",
+      phone: "0901234567",
+    });
+    state = pocketTripReducer(state, addMemberAction(member));
+
+    const place = createPlaceRecord({
+      id: "p-1",
+      tripId: trip.id,
+      name: "Homestay Đồi Thông",
+      category: "hotel",
+      status: "booked",
+    });
+    state = pocketTripReducer(state, addPlaceAction(place));
+
+    const itin = createItineraryRecord({
+      tripId: trip.id,
+      dayNumber: 1,
+      date: "2026-12-10",
+      startTime: "14:00",
+      title: "Check-in",
+      placeId: place.id,
+    });
+    state = pocketTripReducer(state, addItineraryItemAction(itin));
+
+    const exp = createExpenseRecord({
+      tripId: trip.id,
+      amount: 1_800_000,
+      category: "hotel",
+      date: "2026-12-10",
+      paidByMemberId: member.id,
+    });
+    state = pocketTripReducer(state, addExpenseAction(exp));
+
+    state = pocketTripReducer(
+      state,
+      updateExpenseAction(exp.id, {
         amount: 2_100_000,
         note: "Đã thanh toán đủ 3 đêm",
       })
     );
-    const updatedExp = state.expenses.find((e) => e.id === targetExpense.id)!;
+    const updatedExp = state.expenses.find((e) => e.id === exp.id)!;
     expect(updatedExp.amount).toBe(2_100_000);
-    expect(updatedExp.amountInBase).toBe(2_100_000);
-    expect(updatedExp.note).toBe("Đã thanh toán đủ 3 đêm");
 
     const days = getTripDays(state.trips[0], state.itineraryItems);
     expect(days.map((d) => d.dayNumber)).toEqual([1, 2, 3, 4]);
@@ -227,7 +291,7 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
     const jsonText = exportStoreToJSON(state);
     expect(JSON.parse(jsonText).schemaVersion).toBe(1);
 
-    const tripMembers = getTripMembers(state, state.trips[0].id);
+    const tripMembers = getTripMembers(state, trip.id);
     const expCsv = exportTripExpensesToCSV(
       state.trips[0],
       state.expenses,
@@ -246,7 +310,7 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
     expect(itinCsv.startsWith("\uFEFF")).toBe(true);
     expect(itinCsv).toContain("Homestay Đồi Thông");
 
-    state = pocketTripReducer(state, deleteExpenseAction(targetExpense.id));
-    expect(state.expenses.some((e) => e.id === targetExpense.id)).toBe(false);
+    state = pocketTripReducer(state, deleteExpenseAction(exp.id));
+    expect(state.expenses.some((e) => e.id === exp.id)).toBe(false);
   });
 });

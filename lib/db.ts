@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Pool, type PoolConfig } from "pg";
-import { createSeedData, SEED_CREATED_AT } from "@/lib/seed";
+import { createEmptyStoreData } from "@/lib/seed";
 import { generateEntityId, normalizePhone } from "@/lib/store";
 import type {
   AuthUser,
@@ -35,10 +35,14 @@ function resolveConnectionString(): string {
       raw
     );
   if (directMatch) {
-    const [, pass, projectRef, port, dbName] = directMatch;
-    return `postgresql://postgres.${projectRef}:${pass}@aws-0-ap-southeast-1.pooler.supabase.com:${port}/${dbName}`;
+    const [, pass, projectRef, , dbName] = directMatch;
+    return `postgresql://postgres.${projectRef}:${pass}@aws-0-ap-southeast-1.pooler.supabase.com:6543/${dbName}`;
   }
-  return raw;
+  // Automatically switch session pooler port 5432 to transaction pooler port 6543 for Vercel serverless stability
+  return raw.replace(
+    /(@[a-z0-9.-]+\.pooler\.supabase\.com):5432\//i,
+    "$1:6543/"
+  );
 }
 
 declare global {
@@ -51,8 +55,8 @@ export function getDbPool(): Pool {
     const config: PoolConfig = {
       connectionString: resolveConnectionString(),
       ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 30_000,
+      max: 2,
+      idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 8_000,
     };
     globalThis.__pocketTripPgPool = new Pool(config);
@@ -145,44 +149,6 @@ export async function ensureDatabaseSchema(): Promise<void> {
           sort_index INTEGER NOT NULL DEFAULT 0
         );
       `);
-
-      // Seed default registered accounts for the sample phone numbers (default password: 123456)
-      const defaultPassHash = hashPassword("123456");
-      const defaultUsers: ReadonlyArray<{
-        id: string;
-        phone: string;
-        name: string;
-      }> = [
-        {
-          id: "usr-seed-01",
-          phone: "0901234567",
-          name: "Bạn (Trưởng nhóm)",
-        },
-        {
-          id: "usr-seed-02",
-          phone: "0912345678",
-          name: "Minh Anh",
-        },
-        {
-          id: "usr-seed-03",
-          phone: "0987654321",
-          name: "Hoàng Nam",
-        },
-        {
-          id: "usr-seed-04",
-          phone: "0938112233",
-          name: "Thanh Thảo",
-        },
-      ];
-
-      for (const u of defaultUsers) {
-        await pool.query(
-          `INSERT INTO pockettrip_users (id, phone, name, password_hash, created_at)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (phone) DO NOTHING`,
-          [u.id, u.phone, u.name, defaultPassHash, SEED_CREATED_AT]
-        );
-      }
     })().catch((err) => {
       globalThis.__pocketTripSchemaReady = undefined;
       throw err;
@@ -530,9 +496,10 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
   );
 
   if (tripsRes.rows.length === 0) {
-    const seed = createSeedData();
-    const { updatedAt } = await saveStoreToDatabase(seed);
-    return { data: seed, updatedAt };
+    return {
+      data: createEmptyStoreData(),
+      updatedAt: new Date().toISOString(),
+    };
   }
 
   const [membersRes, itinRes, placesRes, expensesRes, metaRes] =

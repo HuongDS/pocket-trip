@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { createSeedData } from "@/lib/seed";
+import { createEmptyStoreData } from "@/lib/seed";
 import { loadOrInitStore, saveStore, validateStoreData } from "@/lib/storage";
 import {
   addExpenseAction,
@@ -79,7 +79,7 @@ export interface PocketTripContextValue {
   authUser: AuthUser | null;
   activeTrip: Trip | null;
   activeMembers: TripMember[];
-  currentMember: TripMember;
+  currentMember: TripMember | null;
   activeItinerary: ItineraryItem[];
   activePlaces: PlaceItem[];
   activeExpenses: ExpenseItem[];
@@ -116,7 +116,7 @@ const PocketTripContext = createContext<PocketTripContextValue | null>(null);
 
 function createInitialProviderState(): ProviderState {
   return {
-    store: createSeedData(),
+    store: createEmptyStoreData(),
     isHydrated: false,
   };
 }
@@ -293,7 +293,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
 
   // Initial local hydration + initial database pull
   useEffect(() => {
-    const loaded = loadOrInitStore(createSeedData);
+    const loaded = loadOrInitStore(createEmptyStoreData);
     skipNextRemotePushRef.current = loaded;
     dispatch(hydrateStore(loaded));
 
@@ -429,6 +429,10 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      if (!activeTripId) {
+        return;
+      }
+
       const normalizedAuthPhone = normalizePhone(user.phone);
       const currentTripMembers = getTripMembers(
         latestStoreRef.current,
@@ -472,11 +476,24 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     dispatch(setActiveTripAction(tripId));
   }, []);
 
-  const addTrip = useCallback((input: NewTripInput): Trip => {
-    const trip = createTripRecord(input);
-    dispatch(addTripAction(trip));
-    return trip;
-  }, []);
+  const addTrip = useCallback(
+    (input: NewTripInput): Trip => {
+      const trip = createTripRecord(input);
+      dispatch(addTripAction(trip));
+      if (authUser) {
+        const ownerMember = createMemberRecord({
+          tripId: trip.id,
+          name: authUser.name,
+          phone: normalizePhone(authUser.phone),
+          isCurrentUser: true,
+        });
+        dispatch(addMemberAction(ownerMember));
+        dispatch(setCurrentMemberAction(trip.id, ownerMember.id));
+      }
+      return trip;
+    },
+    [authUser]
+  );
 
   const updateTrip = useCallback(
     (tripId: string, updates: UpdateTripInput) => {
@@ -578,12 +595,12 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       const expense = createExpenseRecord({
         ...input,
         tripId: input.tripId ?? activeTripId,
-        paidByMemberId: input.paidByMemberId ?? currentMember.id,
+        paidByMemberId: input.paidByMemberId ?? currentMember?.id,
       });
       dispatch(addExpenseAction(expense));
       return expense;
     },
-    [activeTripId, currentMember.id]
+    [activeTripId, currentMember?.id]
   );
 
   const updateExpense = useCallback(
@@ -626,9 +643,9 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
   );
 
   const resetToSeed = useCallback((): PocketTripStoreData => {
-    const freshSeed = createSeedData();
-    dispatch(resetSeedAction(freshSeed));
-    return freshSeed;
+    const empty = createEmptyStoreData();
+    dispatch(resetSeedAction(empty));
+    return empty;
   }, []);
 
   const value = useMemo<PocketTripContextValue>(

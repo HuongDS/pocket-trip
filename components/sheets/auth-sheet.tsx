@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { KeyRound, LogIn, LogOut, Phone, UserCheck, UserPlus } from "lucide-react";
+import { LogIn, LogOut, Phone, UserCheck, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { Input } from "@/components/ui/input";
@@ -218,22 +218,6 @@ export function AuthSheet({
               className="touch-target min-h-[44px] bg-background text-foreground"
             />
           </div>
-
-          {mode === "login" ? (
-            <div className="rounded-xl bg-secondary/70 p-2.5 text-[11px] text-muted-foreground tabular-nums">
-              <p className="flex items-center gap-1 font-semibold text-foreground">
-                <KeyRound
-                  className="size-3.5 shrink-0 text-primary"
-                  aria-hidden="true"
-                />
-                <span>Tài khoản mẫu có sẵn trên DB (MK: 123456):</span>
-              </p>
-              <p className="mt-1 tabular-nums">
-                • 0901234567 (Bạn) · 0912345678 (Minh Anh) · 0987654321 (Hoàng
-                Nam)
-              </p>
-            </div>
-          ) : null}
 
           <div className="flex items-center gap-2.5 pt-1">
             <button

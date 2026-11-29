@@ -1,4 +1,4 @@
-import { createSeedData, SEED_CREATED_AT } from "@/lib/seed";
+import { createEmptyStoreData } from "@/lib/seed";
 import type {
   ExpenseCategory,
   ExpenseItem,
@@ -225,33 +225,24 @@ export function createMemberRecord(
   };
 }
 
-export function getDefaultMemberForTrip(tripId: string): TripMember {
-  return {
-    id: `mem-owner-${tripId}`,
-    tripId,
-    name: "Bạn (Trưởng nhóm)",
-    phone: "0901234567",
-    isCurrentUser: true,
-    createdAt: SEED_CREATED_AT,
-  };
-}
-
 export function getTripMembers(
   store: Pick<PocketTripStoreData, "members">,
   tripId: string
 ): TripMember[] {
-  const list = (store.members ?? []).filter((m) => m.tripId === tripId);
-  if (list.length > 0) {
-    return list;
+  if (!tripId) {
+    return [];
   }
-  return [getDefaultMemberForTrip(tripId)];
+  return (store.members ?? []).filter((m) => m.tripId === tripId);
 }
 
 export function getCurrentTripMember(
   store: Pick<PocketTripStoreData, "members" | "currentMemberIdByTrip">,
   tripId: string
-): TripMember {
+): TripMember | null {
   const members = getTripMembers(store, tripId);
+  if (members.length === 0) {
+    return null;
+  }
   const preferredId = store.currentMemberIdByTrip?.[tripId];
   if (preferredId) {
     const matched = members.find((m) => m.id === preferredId);
@@ -541,7 +532,10 @@ export function pocketTripReducer(
   switch (action.type) {
     case "HYDRATE": {
       if (action.payload.trips.length === 0) {
-        return state;
+        return {
+          ...action.payload,
+          activeTripId: "",
+        };
       }
       const hasActive = action.payload.trips.some(
         (trip) => trip.id === action.payload.activeTripId
@@ -612,18 +606,14 @@ export function pocketTripReducer(
     }
 
     case "DELETE_TRIP": {
-      if (state.trips.length <= 1) {
-        return state;
-      }
       const targetId = action.payload.id;
       const remainingTrips = state.trips.filter((t) => t.id !== targetId);
-      if (remainingTrips.length === 0) {
-        return state;
-      }
       const nextActiveId =
-        state.activeTripId === targetId
-          ? remainingTrips[0].id
-          : state.activeTripId;
+        remainingTrips.length === 0
+          ? ""
+          : state.activeTripId === targetId
+            ? remainingTrips[0].id
+            : state.activeTripId;
       const nextCurrentMap = { ...(state.currentMemberIdByTrip ?? {}) };
       delete nextCurrentMap[targetId];
       return {
@@ -647,16 +637,9 @@ export function pocketTripReducer(
     case "ADD_MEMBER": {
       const newMember = action.payload;
       const existingAll = state.members ?? [];
-      const existingForTrip = existingAll.filter(
-        (m) => m.tripId === newMember.tripId
-      );
-      const baseMembers =
-        existingForTrip.length === 0
-          ? [...existingAll, getDefaultMemberForTrip(newMember.tripId)]
-          : existingAll;
       return {
         ...state,
-        members: [...baseMembers, newMember],
+        members: [...existingAll, newMember],
       };
     }
 
@@ -687,12 +670,6 @@ export function pocketTripReducer(
       if (!target) {
         return state;
       }
-      const sameTripMembers = existingAll.filter(
-        (m) => m.tripId === target.tripId
-      );
-      if (sameTripMembers.length <= 1) {
-        return state;
-      }
       const nextMembers = existingAll.filter(
         (m) => m.id !== action.payload.id
       );
@@ -700,8 +677,12 @@ export function pocketTripReducer(
         (m) => m.tripId === target.tripId
       );
       const currentMap = { ...(state.currentMemberIdByTrip ?? {}) };
-      if (currentMap[target.tripId] === target.id && remainingForTrip[0]) {
-        currentMap[target.tripId] = remainingForTrip[0].id;
+      if (currentMap[target.tripId] === target.id) {
+        if (remainingForTrip[0]) {
+          currentMap[target.tripId] = remainingForTrip[0].id;
+        } else {
+          delete currentMap[target.tripId];
+        }
       }
       return {
         ...state,
@@ -713,12 +694,7 @@ export function pocketTripReducer(
     case "SET_CURRENT_MEMBER": {
       const { tripId, memberId } = action.payload;
       const existingAll = state.members ?? [];
-      const existingForTrip = existingAll.filter((m) => m.tripId === tripId);
-      const baseMembers =
-        existingForTrip.length === 0
-          ? [...existingAll, getDefaultMemberForTrip(tripId)]
-          : existingAll;
-      const hasTarget = baseMembers.some(
+      const hasTarget = existingAll.some(
         (m) => m.tripId === tripId && m.id === memberId
       );
       if (!hasTarget) {
@@ -726,7 +702,7 @@ export function pocketTripReducer(
       }
       return {
         ...state,
-        members: baseMembers.map((m) =>
+        members: existingAll.map((m) =>
           m.tripId === tripId ? { ...m, isCurrentUser: m.id === memberId } : m
         ),
         currentMemberIdByTrip: {
@@ -949,7 +925,7 @@ export function pocketTripReducer(
     }
 
     case "RESET_SEED": {
-      return action.payload ?? createSeedData();
+      return action.payload ?? createEmptyStoreData();
     }
 
     default:

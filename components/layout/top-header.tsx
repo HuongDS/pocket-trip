@@ -10,15 +10,18 @@ export interface TopHeaderProps {
 }
 
 export function TopHeader({ activeTrip, onOpenTripSwitcher }: TopHeaderProps) {
-  const title = activeTrip?.title?.trim() || "Chuyến đi Đà Lạt";
-  const destination = activeTrip?.destination?.trim() || "Đà Lạt, Lâm Đồng";
+  const title = activeTrip?.title?.trim() || "Chưa có chuyến đi";
+  const destination =
+    activeTrip?.destination?.trim() || "Nhấn để tạo chuyến đi mới";
   const rawDateRange = activeTrip
     ? formatDateRangeVN(activeTrip.startDate, activeTrip.endDate)
     : "";
   const dateDisplay =
     rawDateRange && rawDateRange !== "--/--/----"
       ? rawDateRange
-      : "Chưa chọn ngày";
+      : activeTrip
+        ? "Chưa chọn ngày"
+        : "Bắt đầu ngay";
 
   return (
     <header className="sticky top-0 z-20 w-full border-b border-border bg-background px-3 py-2.5">

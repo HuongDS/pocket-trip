@@ -128,7 +128,6 @@ export default function HomePage() {
     updateExpense,
     deleteExpense,
     importStoreData,
-    resetToSeed,
     isSyncing,
     syncWithDatabase,
   } = usePocketTrip();
@@ -191,13 +190,27 @@ export default function HomePage() {
   );
 
   const resolveExpensePayer = React.useCallback(
-    (expense: ExpenseItem): TripMember => {
+    (expense: ExpenseItem): { id: string; name: string; phone: string } => {
       if (expense.paidByMemberId && memberMap.has(expense.paidByMemberId)) {
         return memberMap.get(expense.paidByMemberId)!;
       }
-      return currentMember;
+      if (currentMember) {
+        return currentMember;
+      }
+      if (authUser) {
+        return {
+          id: authUser.id,
+          name: authUser.name,
+          phone: authUser.phone,
+        };
+      }
+      return {
+        id: "unknown",
+        name: "Chưa chọn người chi",
+        phone: "",
+      };
     },
-    [memberMap, currentMember]
+    [memberMap, currentMember, authUser]
   );
 
   const spentByMember = React.useMemo(() => {
@@ -456,8 +469,11 @@ export default function HomePage() {
                     <span>Nhóm chuyến đi ({activeMembers.length})</span>
                   </h2>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
-                    Người tạo mặc định: {currentMember.name} (
-                    {currentMember.phone})
+                    {currentMember
+                      ? `Người tạo mặc định: ${currentMember.name} (${currentMember.phone})`
+                      : authUser
+                        ? `Đang đăng nhập: ${authUser.name} (${authUser.phone})`
+                        : "Chưa có thành viên nào trong nhóm"}
                   </p>
                 </div>
 
@@ -488,8 +504,14 @@ export default function HomePage() {
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
+                {activeMembers.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Nhấn &quot;Mời SĐT&quot; hoặc &quot;Đăng nhập&quot; để thêm
+                    thành viên vào nhóm chuyến đi.
+                  </p>
+                ) : null}
                 {activeMembers.map((member) => {
-                  const isMe = member.id === currentMember.id;
+                  const isMe = member.id === currentMember?.id;
                   return (
                     <button
                       key={member.id}
@@ -537,15 +559,28 @@ export default function HomePage() {
                     {safeDateRange}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenEditTrip}
-                  aria-label="Chỉnh sửa chuyến đi"
-                  className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Sửa</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateTrip}
+                    className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Tạo mới</span>
+                  </button>
+                  {activeTrip ? (
+                    <button
+                      type="button"
+                      onClick={handleOpenEditTrip}
+                      aria-label="Chỉnh sửa chuyến đi"
+                      className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <Pencil
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Sửa</span>
+                    </button>
+                  ) : null}
               </div>
 
               <div className="mt-3 grid grid-cols-3 gap-2 text-center">
@@ -1194,7 +1229,8 @@ export default function HomePage() {
                             aria-hidden="true"
                           />
                           <span className="tabular-nums">
-                            Người chi: {payer.name} ({payer.phone})
+                            Người chi: {payer.name}
+                            {payer.phone ? ` (${payer.phone})` : ""}
                           </span>
                         </p>
                       </div>
@@ -1399,18 +1435,6 @@ export default function HomePage() {
                   <Upload className="size-4 shrink-0" aria-hidden="true" />
                   <span>Nhập file sao lưu (.JSON)</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetToSeed();
-                    toast.success("Đã khôi phục dữ liệu mẫu Đà Lạt.");
-                  }}
-                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <RotateCcw className="size-4 shrink-0" aria-hidden="true" />
-                  <span>Khôi phục dữ liệu mẫu</span>
-                </button>
               </div>
             </div>
           </section>
@@ -1444,7 +1468,7 @@ export default function HomePage() {
         open={groupSheetOpen}
         onOpenChange={setGroupSheetOpen}
         members={activeMembers}
-        currentMemberId={currentMember.id}
+        currentMemberId={currentMember?.id ?? ""}
         expenses={activeExpenses}
         onInviteMember={addMember}
         onSelectCurrentMember={setCurrentMember}
@@ -1456,7 +1480,7 @@ export default function HomePage() {
         open={tripSheetOpen}
         onOpenChange={setTripSheetOpen}
         editingTrip={editingTripMode ? activeTrip : null}
-        canDelete={state.trips.length > 1}
+        canDelete={state.trips.length > 0}
         onCreateTrip={addTrip}
         onUpdateTrip={updateTrip}
         onDeleteTrip={deleteTrip}
@@ -1468,8 +1492,10 @@ export default function HomePage() {
         editingExpense={editingExpense}
         tripDays={tripDays}
         members={activeMembers}
-        defaultPayerId={currentMember.id}
-        defaultDate={activeTrip?.startDate ?? "2026-12-10"}
+        defaultPayerId={currentMember?.id ?? ""}
+        defaultDate={
+          activeTrip?.startDate ?? new Date().toISOString().slice(0, 10)
+        }
         onAddExpense={addExpense}
         onUpdateExpense={updateExpense}
         onDeleteExpense={deleteExpense}

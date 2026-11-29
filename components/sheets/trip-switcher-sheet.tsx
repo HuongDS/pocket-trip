@@ -31,6 +31,16 @@ export function TripSwitcherSheet({
       description="Chuyển đổi nhanh giữa các chuyến đi đã lưu trên thiết bị"
     >
       <div className="space-y-2.5 pb-2">
+        {trips.length === 0 ? (
+          <div className="rounded-xl border border-border bg-secondary/40 p-4 text-center">
+            <p className="text-sm font-semibold text-foreground">
+              Chưa có chuyến đi nào
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Nhấn nút bên dưới để tạo chuyến đi đầu tiên của bạn.
+            </p>
+          </div>
+        ) : null}
         {trips.map((trip) => {
           const isCurrent = trip.id === activeTripId;
           const dateRange = formatDateRangeVN(trip.startDate, trip.endDate);
