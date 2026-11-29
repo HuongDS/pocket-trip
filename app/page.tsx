@@ -26,6 +26,7 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AuthGate } from "@/components/auth/auth-gate";
 import { BottomNav, type AppTabKey } from "@/components/layout/bottom-nav";
 import { MobileShell } from "@/components/layout/mobile-shell";
 import { TopHeader } from "@/components/layout/top-header";
@@ -128,6 +129,7 @@ export default function HomePage() {
     updateExpense,
     deleteExpense,
     importStoreData,
+    isHydrated,
     isSyncing,
     syncWithDatabase,
   } = usePocketTrip();
@@ -386,6 +388,22 @@ export default function HomePage() {
       toast.error("Không thể đọc file sao lưu.");
     }
   };
+
+  if (!isHydrated) {
+    return (
+      <MobileShell>
+        <main className="flex flex-1 items-center justify-center px-4 py-12">
+          <p className="text-sm font-medium text-muted-foreground">
+            Đang kiểm tra phiên đăng nhập...
+          </p>
+        </main>
+      </MobileShell>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthGate onAuthenticated={authenticateUser} />;
+  }
 
   return (
     <MobileShell>

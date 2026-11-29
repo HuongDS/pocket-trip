@@ -298,7 +298,19 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     dispatch(hydrateStore(loaded));
 
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      const host = window.location.hostname;
+      const isLocalDev =
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host.startsWith("192.168.");
+      if (isLocalDev) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => regs.forEach((r) => void r.unregister()))
+          .catch(() => undefined);
+      } else {
+        navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      }
     }
 
     const timer = window.setTimeout(() => {
