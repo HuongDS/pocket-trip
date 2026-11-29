@@ -1,0 +1,958 @@
+import { createSeedData, SEED_CREATED_AT } from "@/lib/seed";
+import type {
+  ExpenseCategory,
+  ExpenseItem,
+  ItineraryItem,
+  PlaceCategory,
+  PlaceItem,
+  PlaceStatus,
+  PocketTripStoreData,
+  Trip,
+  TripMember,
+} from "@/types/pockettrip";
+
+export interface NewTripInput {
+  id?: string;
+  title: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+  totalBudget: number;
+  baseCurrency?: string;
+  localCurrency?: string;
+  exchangeRate?: number;
+  createdAt?: string;
+}
+
+export interface UpdateTripInput {
+  title?: string;
+  destination?: string;
+  startDate?: string;
+  endDate?: string;
+  totalBudget?: number;
+}
+
+export interface NewMemberInput {
+  id?: string;
+  tripId?: string;
+  name: string;
+  phone: string;
+  isCurrentUser?: boolean;
+  createdAt?: string;
+}
+
+export interface UpdateMemberInput {
+  name?: string;
+  phone?: string;
+}
+
+export interface NewItineraryInput {
+  id?: string;
+  tripId?: string;
+  dayNumber: number;
+  date: string;
+  startTime: string;
+  title: string;
+  placeId?: string;
+  notes?: string;
+  isDone?: boolean;
+  order?: number;
+}
+
+export interface UpdateItineraryInput {
+  dayNumber?: number;
+  date?: string;
+  startTime?: string;
+  title?: string;
+  placeId?: string;
+  notes?: string;
+  isDone?: boolean;
+  order?: number;
+}
+
+export interface NewPlaceInput {
+  id?: string;
+  tripId?: string;
+  name: string;
+  category: PlaceCategory;
+  status?: PlaceStatus;
+  area?: string;
+  mapsUrl?: string;
+  estimatedCost?: number;
+  bookingCode?: string;
+  notes?: string;
+}
+
+export interface UpdatePlaceInput {
+  name?: string;
+  category?: PlaceCategory;
+  status?: PlaceStatus;
+  area?: string;
+  mapsUrl?: string;
+  estimatedCost?: number;
+  bookingCode?: string;
+  notes?: string;
+}
+
+export interface NewExpenseInput {
+  id?: string;
+  tripId?: string;
+  amount: number;
+  category: ExpenseCategory;
+  date: string;
+  dayNumber?: number;
+  note?: string;
+  paidByMemberId?: string;
+  currency?: string;
+  amountInBase?: number;
+  createdAt?: string;
+}
+
+export interface UpdateExpenseInput {
+  amount?: number;
+  category?: ExpenseCategory;
+  date?: string;
+  dayNumber?: number;
+  note?: string;
+  paidByMemberId?: string;
+}
+
+export type PocketTripAction =
+  | { type: "HYDRATE"; payload: PocketTripStoreData }
+  | { type: "SET_ACTIVE_TRIP"; payload: { tripId: string } }
+  | { type: "ADD_TRIP"; payload: Trip }
+  | { type: "UPDATE_TRIP"; payload: { id: string; updates: UpdateTripInput } }
+  | { type: "DELETE_TRIP"; payload: { id: string } }
+  | { type: "ADD_MEMBER"; payload: TripMember }
+  | {
+      type: "UPDATE_MEMBER";
+      payload: { id: string; updates: UpdateMemberInput };
+    }
+  | { type: "REMOVE_MEMBER"; payload: { id: string } }
+  | {
+      type: "SET_CURRENT_MEMBER";
+      payload: { tripId: string; memberId: string };
+    }
+  | { type: "ADD_ITINERARY_ITEM"; payload: ItineraryItem }
+  | {
+      type: "UPDATE_ITINERARY_ITEM";
+      payload: { id: string; updates: UpdateItineraryInput };
+    }
+  | { type: "DELETE_ITINERARY_ITEM"; payload: { id: string } }
+  | { type: "TOGGLE_ITINERARY_DONE"; payload: { id: string } }
+  | {
+      type: "MOVE_ITINERARY_ITEM";
+      payload: { id: string; direction: "up" | "down" };
+    }
+  | { type: "ADD_PLACE"; payload: PlaceItem }
+  | {
+      type: "UPDATE_PLACE";
+      payload: { id: string; updates: UpdatePlaceInput };
+    }
+  | { type: "DELETE_PLACE"; payload: { id: string } }
+  | { type: "ADD_EXPENSE"; payload: ExpenseItem }
+  | {
+      type: "UPDATE_EXPENSE";
+      payload: { id: string; updates: UpdateExpenseInput };
+    }
+  | { type: "DELETE_EXPENSE"; payload: { id: string } }
+  | { type: "RESET_SEED"; payload?: PocketTripStoreData };
+
+export function generateEntityId(prefix: string): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  const timestampPart = Date.now().toString(36);
+  const randomPart = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${timestampPart}-${randomPart}`;
+}
+
+function sanitizeNonNegativeInteger(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return 0;
+  }
+  const rounded = Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function normalizePhone(phone: string): string {
+  return phone.replace(/[^\d+]/g, "").trim();
+}
+
+export function createTripRecord(
+  input: NewTripInput,
+  defaults?: { id?: string; createdAt?: string }
+): Trip {
+  const baseCurrency = input.baseCurrency ?? "VND";
+  const localCurrency = input.localCurrency ?? baseCurrency;
+  const exchangeRate =
+    typeof input.exchangeRate === "number" &&
+    Number.isFinite(input.exchangeRate) &&
+    input.exchangeRate > 0
+      ? input.exchangeRate
+      : 1;
+
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("trip"),
+    title: input.title.trim(),
+    destination: input.destination.trim(),
+    startDate: input.startDate,
+    endDate: input.endDate,
+    baseCurrency,
+    localCurrency,
+    exchangeRate,
+    totalBudget: sanitizeNonNegativeInteger(input.totalBudget),
+    createdAt:
+      input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export function createMemberRecord(
+  input: NewMemberInput & { tripId: string },
+  defaults?: { id?: string; createdAt?: string }
+): TripMember {
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("mem"),
+    tripId: input.tripId,
+    name: input.name.trim(),
+    phone: normalizePhone(input.phone),
+    ...(input.isCurrentUser ? { isCurrentUser: true } : {}),
+    createdAt:
+      input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export function getDefaultMemberForTrip(tripId: string): TripMember {
+  return {
+    id: `mem-owner-${tripId}`,
+    tripId,
+    name: "Bạn (Trưởng nhóm)",
+    phone: "0901234567",
+    isCurrentUser: true,
+    createdAt: SEED_CREATED_AT,
+  };
+}
+
+export function getTripMembers(
+  store: Pick<PocketTripStoreData, "members">,
+  tripId: string
+): TripMember[] {
+  const list = (store.members ?? []).filter((m) => m.tripId === tripId);
+  if (list.length > 0) {
+    return list;
+  }
+  return [getDefaultMemberForTrip(tripId)];
+}
+
+export function getCurrentTripMember(
+  store: Pick<PocketTripStoreData, "members" | "currentMemberIdByTrip">,
+  tripId: string
+): TripMember {
+  const members = getTripMembers(store, tripId);
+  const preferredId = store.currentMemberIdByTrip?.[tripId];
+  if (preferredId) {
+    const matched = members.find((m) => m.id === preferredId);
+    if (matched) return matched;
+  }
+  return members.find((m) => m.isCurrentUser) ?? members[0];
+}
+
+export function createItineraryRecord(
+  input: NewItineraryInput & { tripId: string },
+  defaults?: { id?: string }
+): ItineraryItem {
+  const trimmedPlaceId = input.placeId?.trim();
+  const trimmedNotes = input.notes?.trim();
+
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("itin"),
+    tripId: input.tripId,
+    dayNumber: Math.max(1, Math.round(input.dayNumber || 1)),
+    date: input.date,
+    startTime: input.startTime || "08:00",
+    title: input.title.trim(),
+    ...(trimmedPlaceId ? { placeId: trimmedPlaceId } : {}),
+    ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+    isDone: Boolean(input.isDone),
+    order:
+      typeof input.order === "number" && Number.isFinite(input.order)
+        ? input.order
+        : Date.now(),
+  };
+}
+
+export function createPlaceRecord(
+  input: NewPlaceInput & { tripId: string },
+  defaults?: { id?: string }
+): PlaceItem {
+  const trimmedArea = input.area?.trim();
+  const trimmedMapsUrl = input.mapsUrl?.trim();
+  const trimmedBookingCode = input.bookingCode?.trim();
+  const trimmedNotes = input.notes?.trim();
+
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("place"),
+    tripId: input.tripId,
+    name: input.name.trim(),
+    category: input.category,
+    status: input.status ?? "planned",
+    ...(trimmedArea ? { area: trimmedArea } : {}),
+    ...(trimmedMapsUrl ? { mapsUrl: trimmedMapsUrl } : {}),
+    ...(input.estimatedCost !== undefined && input.estimatedCost >= 0
+      ? { estimatedCost: sanitizeNonNegativeInteger(input.estimatedCost) }
+      : {}),
+    ...(trimmedBookingCode ? { bookingCode: trimmedBookingCode } : {}),
+    ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+  };
+}
+
+export function createExpenseRecord(
+  input: NewExpenseInput & { tripId: string },
+  defaults?: { id?: string; createdAt?: string }
+): ExpenseItem {
+  const amount = sanitizeNonNegativeInteger(input.amount);
+  const amountInBase =
+    input.amountInBase !== undefined
+      ? sanitizeNonNegativeInteger(input.amountInBase)
+      : amount;
+  const trimmedNote = input.note?.trim();
+  const trimmedPaidBy = input.paidByMemberId?.trim();
+
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("exp"),
+    tripId: input.tripId,
+    amount,
+    currency: input.currency ?? "VND",
+    amountInBase,
+    category: input.category,
+    date: input.date,
+    ...(input.dayNumber !== undefined ? { dayNumber: input.dayNumber } : {}),
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    ...(trimmedPaidBy ? { paidByMemberId: trimmedPaidBy } : {}),
+    createdAt:
+      input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export interface TripDayOption {
+  dayNumber: number;
+  date: string;
+}
+
+export function getTripDays(
+  trip: Pick<Trip, "startDate" | "endDate"> | null,
+  itineraryItems: readonly ItineraryItem[] = []
+): TripDayOption[] {
+  const days: TripDayOption[] = [];
+  if (trip) {
+    const startMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trip.startDate.trim());
+    const endMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trip.endDate.trim());
+    if (startMatch && endMatch) {
+      const startUtc = Date.UTC(
+        Number(startMatch[1]),
+        Number(startMatch[2]) - 1,
+        Number(startMatch[3])
+      );
+      const endUtc = Date.UTC(
+        Number(endMatch[1]),
+        Number(endMatch[2]) - 1,
+        Number(endMatch[3])
+      );
+      if (
+        Number.isFinite(startUtc) &&
+        Number.isFinite(endUtc) &&
+        endUtc >= startUtc
+      ) {
+        const totalDays = Math.min(
+          30,
+          Math.floor((endUtc - startUtc) / 86_400_000) + 1
+        );
+        for (let i = 0; i < totalDays; i++) {
+          const d = new Date(startUtc + i * 86_400_000);
+          const yyyy = d.getUTCFullYear();
+          const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+          const dd = String(d.getUTCDate()).padStart(2, "0");
+          days.push({
+            dayNumber: i + 1,
+            date: `${yyyy}-${mm}-${dd}`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const item of itineraryItems) {
+    if (
+      typeof item.dayNumber === "number" &&
+      Number.isFinite(item.dayNumber) &&
+      item.dayNumber >= 1 &&
+      !days.some((d) => d.dayNumber === item.dayNumber)
+    ) {
+      days.push({
+        dayNumber: item.dayNumber,
+        date: item.date || trip?.startDate || "2026-12-10",
+      });
+    }
+  }
+
+  if (days.length === 0) {
+    days.push({
+      dayNumber: 1,
+      date: trip?.startDate || "2026-12-10",
+    });
+  }
+
+  return days.sort((a, b) => a.dayNumber - b.dayNumber);
+}
+
+export function buildGoogleMapsUrl(
+  place: Pick<PlaceItem, "name" | "area" | "mapsUrl">,
+  destination?: string
+): string {
+  const rawUrl = place.mapsUrl?.trim();
+  if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+    return rawUrl;
+  }
+  const queryParts = [place.name, place.area, destination]
+    .map((p) => p?.trim())
+    .filter(Boolean);
+  const query = queryParts.join(", ") || "Đà Lạt";
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+export function hydrateStore(payload: PocketTripStoreData): PocketTripAction {
+  return { type: "HYDRATE", payload };
+}
+
+export function setActiveTripAction(tripId: string): PocketTripAction {
+  return { type: "SET_ACTIVE_TRIP", payload: { tripId } };
+}
+
+export function addTripAction(trip: Trip): PocketTripAction {
+  return { type: "ADD_TRIP", payload: trip };
+}
+
+export function updateTripAction(
+  id: string,
+  updates: UpdateTripInput
+): PocketTripAction {
+  return { type: "UPDATE_TRIP", payload: { id, updates } };
+}
+
+export function deleteTripAction(id: string): PocketTripAction {
+  return { type: "DELETE_TRIP", payload: { id } };
+}
+
+export function addMemberAction(member: TripMember): PocketTripAction {
+  return { type: "ADD_MEMBER", payload: member };
+}
+
+export function updateMemberAction(
+  id: string,
+  updates: UpdateMemberInput
+): PocketTripAction {
+  return { type: "UPDATE_MEMBER", payload: { id, updates } };
+}
+
+export function removeMemberAction(id: string): PocketTripAction {
+  return { type: "REMOVE_MEMBER", payload: { id } };
+}
+
+export function setCurrentMemberAction(
+  tripId: string,
+  memberId: string
+): PocketTripAction {
+  return { type: "SET_CURRENT_MEMBER", payload: { tripId, memberId } };
+}
+
+export function addItineraryItemAction(
+  item: ItineraryItem
+): PocketTripAction {
+  return { type: "ADD_ITINERARY_ITEM", payload: item };
+}
+
+export function updateItineraryItemAction(
+  id: string,
+  updates: UpdateItineraryInput
+): PocketTripAction {
+  return { type: "UPDATE_ITINERARY_ITEM", payload: { id, updates } };
+}
+
+export function deleteItineraryItemAction(id: string): PocketTripAction {
+  return { type: "DELETE_ITINERARY_ITEM", payload: { id } };
+}
+
+export function toggleItineraryDoneAction(id: string): PocketTripAction {
+  return { type: "TOGGLE_ITINERARY_DONE", payload: { id } };
+}
+
+export function moveItineraryItemAction(
+  id: string,
+  direction: "up" | "down"
+): PocketTripAction {
+  return { type: "MOVE_ITINERARY_ITEM", payload: { id, direction } };
+}
+
+export function addPlaceAction(place: PlaceItem): PocketTripAction {
+  return { type: "ADD_PLACE", payload: place };
+}
+
+export function updatePlaceAction(
+  id: string,
+  updates: UpdatePlaceInput
+): PocketTripAction {
+  return { type: "UPDATE_PLACE", payload: { id, updates } };
+}
+
+export function deletePlaceAction(id: string): PocketTripAction {
+  return { type: "DELETE_PLACE", payload: { id } };
+}
+
+export function addExpenseAction(expense: ExpenseItem): PocketTripAction {
+  return { type: "ADD_EXPENSE", payload: expense };
+}
+
+export function updateExpenseAction(
+  id: string,
+  updates: UpdateExpenseInput
+): PocketTripAction {
+  return { type: "UPDATE_EXPENSE", payload: { id, updates } };
+}
+
+export function deleteExpenseAction(id: string): PocketTripAction {
+  return { type: "DELETE_EXPENSE", payload: { id } };
+}
+
+export function resetSeedAction(
+  payload?: PocketTripStoreData
+): PocketTripAction {
+  return payload
+    ? { type: "RESET_SEED", payload }
+    : { type: "RESET_SEED" };
+}
+
+export function pocketTripReducer(
+  state: PocketTripStoreData,
+  action: PocketTripAction
+): PocketTripStoreData {
+  switch (action.type) {
+    case "HYDRATE": {
+      if (action.payload.trips.length === 0) {
+        return state;
+      }
+      const hasActive = action.payload.trips.some(
+        (trip) => trip.id === action.payload.activeTripId
+      );
+      if (hasActive) {
+        return action.payload;
+      }
+      return {
+        ...action.payload,
+        activeTripId: action.payload.trips[0].id,
+      };
+    }
+
+    case "SET_ACTIVE_TRIP": {
+      const targetId = action.payload.tripId;
+      if (targetId === state.activeTripId) {
+        return state;
+      }
+      const exists = state.trips.some((trip) => trip.id === targetId);
+      if (!exists) {
+        return state;
+      }
+      return {
+        ...state,
+        activeTripId: targetId,
+      };
+    }
+
+    case "ADD_TRIP": {
+      return {
+        ...state,
+        trips: [...state.trips, action.payload],
+        activeTripId: action.payload.id,
+      };
+    }
+
+    case "UPDATE_TRIP": {
+      const { id, updates } = action.payload;
+      return {
+        ...state,
+        trips: state.trips.map((trip) =>
+          trip.id === id
+            ? {
+                ...trip,
+                ...(updates.title !== undefined
+                  ? { title: updates.title.trim() }
+                  : {}),
+                ...(updates.destination !== undefined
+                  ? { destination: updates.destination.trim() }
+                  : {}),
+                ...(updates.startDate !== undefined
+                  ? { startDate: updates.startDate }
+                  : {}),
+                ...(updates.endDate !== undefined
+                  ? { endDate: updates.endDate }
+                  : {}),
+                ...(updates.totalBudget !== undefined
+                  ? {
+                      totalBudget: sanitizeNonNegativeInteger(
+                        updates.totalBudget
+                      ),
+                    }
+                  : {}),
+              }
+            : trip
+        ),
+      };
+    }
+
+    case "DELETE_TRIP": {
+      if (state.trips.length <= 1) {
+        return state;
+      }
+      const targetId = action.payload.id;
+      const remainingTrips = state.trips.filter((t) => t.id !== targetId);
+      if (remainingTrips.length === 0) {
+        return state;
+      }
+      const nextActiveId =
+        state.activeTripId === targetId
+          ? remainingTrips[0].id
+          : state.activeTripId;
+      const nextCurrentMap = { ...(state.currentMemberIdByTrip ?? {}) };
+      delete nextCurrentMap[targetId];
+      return {
+        ...state,
+        trips: remainingTrips,
+        activeTripId: nextActiveId,
+        itineraryItems: state.itineraryItems.filter(
+          (i) => i.tripId !== targetId
+        ),
+        places: state.places.filter((p) => p.tripId !== targetId),
+        expenses: state.expenses.filter((e) => e.tripId !== targetId),
+        ...(state.members
+          ? { members: state.members.filter((m) => m.tripId !== targetId) }
+          : {}),
+        ...(state.currentMemberIdByTrip
+          ? { currentMemberIdByTrip: nextCurrentMap }
+          : {}),
+      };
+    }
+
+    case "ADD_MEMBER": {
+      const newMember = action.payload;
+      const existingAll = state.members ?? [];
+      const existingForTrip = existingAll.filter(
+        (m) => m.tripId === newMember.tripId
+      );
+      const baseMembers =
+        existingForTrip.length === 0
+          ? [...existingAll, getDefaultMemberForTrip(newMember.tripId)]
+          : existingAll;
+      return {
+        ...state,
+        members: [...baseMembers, newMember],
+      };
+    }
+
+    case "UPDATE_MEMBER": {
+      const { id, updates } = action.payload;
+      const existingAll = state.members ?? [];
+      return {
+        ...state,
+        members: existingAll.map((member) =>
+          member.id === id
+            ? {
+                ...member,
+                ...(updates.name !== undefined
+                  ? { name: updates.name.trim() }
+                  : {}),
+                ...(updates.phone !== undefined
+                  ? { phone: normalizePhone(updates.phone) }
+                  : {}),
+              }
+            : member
+        ),
+      };
+    }
+
+    case "REMOVE_MEMBER": {
+      const existingAll = state.members ?? [];
+      const target = existingAll.find((m) => m.id === action.payload.id);
+      if (!target) {
+        return state;
+      }
+      const sameTripMembers = existingAll.filter(
+        (m) => m.tripId === target.tripId
+      );
+      if (sameTripMembers.length <= 1) {
+        return state;
+      }
+      const nextMembers = existingAll.filter(
+        (m) => m.id !== action.payload.id
+      );
+      const remainingForTrip = nextMembers.filter(
+        (m) => m.tripId === target.tripId
+      );
+      const currentMap = { ...(state.currentMemberIdByTrip ?? {}) };
+      if (currentMap[target.tripId] === target.id && remainingForTrip[0]) {
+        currentMap[target.tripId] = remainingForTrip[0].id;
+      }
+      return {
+        ...state,
+        members: nextMembers,
+        currentMemberIdByTrip: currentMap,
+      };
+    }
+
+    case "SET_CURRENT_MEMBER": {
+      const { tripId, memberId } = action.payload;
+      const existingAll = state.members ?? [];
+      const existingForTrip = existingAll.filter((m) => m.tripId === tripId);
+      const baseMembers =
+        existingForTrip.length === 0
+          ? [...existingAll, getDefaultMemberForTrip(tripId)]
+          : existingAll;
+      const hasTarget = baseMembers.some(
+        (m) => m.tripId === tripId && m.id === memberId
+      );
+      if (!hasTarget) {
+        return state;
+      }
+      return {
+        ...state,
+        members: baseMembers.map((m) =>
+          m.tripId === tripId ? { ...m, isCurrentUser: m.id === memberId } : m
+        ),
+        currentMemberIdByTrip: {
+          ...(state.currentMemberIdByTrip ?? {}),
+          [tripId]: memberId,
+        },
+      };
+    }
+
+    case "ADD_ITINERARY_ITEM": {
+      return {
+        ...state,
+        itineraryItems: [...state.itineraryItems, action.payload],
+      };
+    }
+
+    case "UPDATE_ITINERARY_ITEM": {
+      const { id, updates } = action.payload;
+      return {
+        ...state,
+        itineraryItems: state.itineraryItems.map((item) => {
+          if (item.id !== id) return item;
+          const nextPlaceId =
+            updates.placeId !== undefined
+              ? updates.placeId.trim() || undefined
+              : item.placeId;
+          const nextNotes =
+            updates.notes !== undefined
+              ? updates.notes.trim() || undefined
+              : item.notes;
+          return {
+            ...item,
+            ...(updates.dayNumber !== undefined
+              ? { dayNumber: Math.max(1, Math.round(updates.dayNumber)) }
+              : {}),
+            ...(updates.date !== undefined ? { date: updates.date } : {}),
+            ...(updates.startTime !== undefined
+              ? { startTime: updates.startTime }
+              : {}),
+            ...(updates.title !== undefined
+              ? { title: updates.title.trim() }
+              : {}),
+            ...(updates.isDone !== undefined ? { isDone: updates.isDone } : {}),
+            ...(updates.order !== undefined ? { order: updates.order } : {}),
+            placeId: nextPlaceId,
+            notes: nextNotes,
+          };
+        }),
+      };
+    }
+
+    case "DELETE_ITINERARY_ITEM": {
+      return {
+        ...state,
+        itineraryItems: state.itineraryItems.filter(
+          (item) => item.id !== action.payload.id
+        ),
+      };
+    }
+
+    case "TOGGLE_ITINERARY_DONE": {
+      return {
+        ...state,
+        itineraryItems: state.itineraryItems.map((item) =>
+          item.id === action.payload.id
+            ? { ...item, isDone: !item.isDone }
+            : item
+        ),
+      };
+    }
+
+    case "MOVE_ITINERARY_ITEM": {
+      const target = state.itineraryItems.find(
+        (item) => item.id === action.payload.id
+      );
+      if (!target) return state;
+
+      const sameDayItems = state.itineraryItems
+        .filter(
+          (item) =>
+            item.tripId === target.tripId && item.dayNumber === target.dayNumber
+        )
+        .sort((a, b) => {
+          if (a.order !== b.order) return a.order - b.order;
+          return a.startTime.localeCompare(b.startTime);
+        });
+
+      const currentIdx = sameDayItems.findIndex(
+        (item) => item.id === target.id
+      );
+      if (currentIdx === -1) return state;
+      const swapIdx =
+        action.payload.direction === "up" ? currentIdx - 1 : currentIdx + 1;
+      if (swapIdx < 0 || swapIdx >= sameDayItems.length) {
+        return state;
+      }
+
+      const reordered = [...sameDayItems];
+      const [moved] = reordered.splice(currentIdx, 1);
+      reordered.splice(swapIdx, 0, moved);
+
+      const orderMap = new Map<string, number>();
+      reordered.forEach((item, idx) => {
+        orderMap.set(item.id, idx + 1);
+      });
+
+      return {
+        ...state,
+        itineraryItems: state.itineraryItems.map((item) =>
+          orderMap.has(item.id)
+            ? { ...item, order: orderMap.get(item.id)! }
+            : item
+        ),
+      };
+    }
+
+    case "ADD_PLACE": {
+      return {
+        ...state,
+        places: [...state.places, action.payload],
+      };
+    }
+
+    case "UPDATE_PLACE": {
+      const { id, updates } = action.payload;
+      return {
+        ...state,
+        places: state.places.map((place) => {
+          if (place.id !== id) return place;
+          return {
+            ...place,
+            ...(updates.name !== undefined
+              ? { name: updates.name.trim() }
+              : {}),
+            ...(updates.category !== undefined
+              ? { category: updates.category }
+              : {}),
+            ...(updates.status !== undefined ? { status: updates.status } : {}),
+            ...(updates.area !== undefined
+              ? { area: updates.area.trim() || undefined }
+              : {}),
+            ...(updates.mapsUrl !== undefined
+              ? { mapsUrl: updates.mapsUrl.trim() || undefined }
+              : {}),
+            ...(updates.estimatedCost !== undefined
+              ? {
+                  estimatedCost:
+                    updates.estimatedCost >= 0
+                      ? sanitizeNonNegativeInteger(updates.estimatedCost)
+                      : undefined,
+                }
+              : {}),
+            ...(updates.bookingCode !== undefined
+              ? { bookingCode: updates.bookingCode.trim() || undefined }
+              : {}),
+            ...(updates.notes !== undefined
+              ? { notes: updates.notes.trim() || undefined }
+              : {}),
+          };
+        }),
+      };
+    }
+
+    case "DELETE_PLACE": {
+      return {
+        ...state,
+        places: state.places.filter((place) => place.id !== action.payload.id),
+      };
+    }
+
+    case "ADD_EXPENSE": {
+      return {
+        ...state,
+        expenses: [action.payload, ...state.expenses],
+      };
+    }
+
+    case "UPDATE_EXPENSE": {
+      const { id, updates } = action.payload;
+      return {
+        ...state,
+        expenses: state.expenses.map((expense) => {
+          if (expense.id !== id) return expense;
+          const nextAmount =
+            updates.amount !== undefined
+              ? sanitizeNonNegativeInteger(updates.amount)
+              : expense.amount;
+          return {
+            ...expense,
+            amount: nextAmount,
+            amountInBase: nextAmount,
+            ...(updates.category !== undefined
+              ? { category: updates.category }
+              : {}),
+            ...(updates.date !== undefined ? { date: updates.date } : {}),
+            ...(updates.dayNumber !== undefined
+              ? { dayNumber: updates.dayNumber }
+              : {}),
+            ...(updates.note !== undefined
+              ? { note: updates.note.trim() || undefined }
+              : {}),
+            ...(updates.paidByMemberId !== undefined
+              ? {
+                  paidByMemberId:
+                    updates.paidByMemberId.trim() || undefined,
+                }
+              : {}),
+          };
+        }),
+      };
+    }
+
+    case "DELETE_EXPENSE": {
+      return {
+        ...state,
+        expenses: state.expenses.filter(
+          (expense) => expense.id !== action.payload.id
+        ),
+      };
+    }
+
+    case "RESET_SEED": {
+      return action.payload ?? createSeedData();
+    }
+
+    default:
+      return state;
+  }
+}

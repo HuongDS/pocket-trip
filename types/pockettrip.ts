@@ -1,0 +1,102 @@
+export type PlaceCategory = "hotel" | "food" | "cafe" | "spot";
+
+export type PlaceStatus = "planned" | "booked" | "visited";
+
+export type ExpenseCategory =
+  | "food"
+  | "hotel"
+  | "transport"
+  | "ticket"
+  | "shopping"
+  | "other";
+
+export interface Trip {
+  id: string;
+  title: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+  baseCurrency: string;
+  localCurrency: string;
+  exchangeRate: number;
+  totalBudget: number;
+  createdAt: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  phone: string;
+  createdAt: string;
+}
+
+export interface TripMember {
+  id: string;
+  tripId: string;
+  userId?: string;
+  name: string;
+  phone: string;
+  isCurrentUser?: boolean;
+  createdAt: string;
+}
+
+export interface ItineraryItem {
+  id: string;
+  tripId: string;
+  dayNumber: number;
+  date: string;
+  startTime: string;
+  title: string;
+  placeId?: string;
+  notes?: string;
+  isDone: boolean;
+  order: number;
+}
+
+export interface PlaceItem {
+  id: string;
+  tripId: string;
+  name: string;
+  category: PlaceCategory;
+  status: PlaceStatus;
+  area?: string;
+  mapsUrl?: string;
+  estimatedCost?: number;
+  bookingCode?: string;
+  notes?: string;
+}
+
+export interface ExpenseItem {
+  id: string;
+  tripId: string;
+  amount: number;
+  currency: string;
+  amountInBase: number;
+  category: ExpenseCategory;
+  date: string;
+  dayNumber?: number;
+  note?: string;
+  paidByMemberId?: string;
+  createdAt: string;
+}
+
+export interface PocketTripStoreData {
+  schemaVersion: 1;
+  activeTripId: string;
+  trips: Trip[];
+  itineraryItems: ItineraryItem[];
+  places: PlaceItem[];
+  expenses: ExpenseItem[];
+  members?: TripMember[];
+  currentMemberIdByTrip?: Record<string, string>;
+}
+
+export interface BudgetSummary {
+  totalBudget: number;
+  totalSpent: number;
+  remainingBalance: number;
+  spentPercentage: number;
+  rawPercentage: number;
+  isOverBudget: boolean;
+  isNearLimit: boolean;
+}

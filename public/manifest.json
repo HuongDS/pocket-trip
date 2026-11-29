@@ -1,0 +1,25 @@
+{
+  "name": "PocketTrip — Trợ lý du lịch cá nhân",
+  "short_name": "PocketTrip",
+  "description": "Ứng dụng Mobile-First PWA quản lý lịch trình, địa điểm lưu trú/ăn uống, chi tiêu nhanh và ngân sách chuyến đi.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

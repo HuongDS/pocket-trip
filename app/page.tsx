@@ -1,0 +1,1502 @@
+"use client";
+
+import * as React from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  CalendarDays,
+  CheckCircle2,
+  Circle,
+  Clock,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  LogIn,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  ReceiptText,
+  RotateCcw,
+  ShieldCheck,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import { toast } from "sonner";
+import { BottomNav, type AppTabKey } from "@/components/layout/bottom-nav";
+import { MobileShell } from "@/components/layout/mobile-shell";
+import { TopHeader } from "@/components/layout/top-header";
+import { usePocketTrip } from "@/components/providers/pockettrip-provider";
+import { AuthSheet } from "@/components/sheets/auth-sheet";
+import { GroupMembersSheet } from "@/components/sheets/group-members-sheet";
+import { ItineraryItemSheet } from "@/components/sheets/itinerary-item-sheet";
+import { NewTripSheet } from "@/components/sheets/new-trip-sheet";
+import { PlaceItemSheet } from "@/components/sheets/place-item-sheet";
+import {
+  EXPENSE_CATEGORIES,
+  QuickExpenseSheet,
+} from "@/components/sheets/quick-expense-sheet";
+import { TripSwitcherSheet } from "@/components/sheets/trip-switcher-sheet";
+import { Progress } from "@/components/ui/progress";
+import {
+  calculateBudgetSummary,
+  calculateCategoryBreakdown,
+} from "@/lib/budget";
+import {
+  downloadTextFile,
+  exportStoreToJSON,
+  exportTripExpensesToCSV,
+  exportTripItineraryToCSV,
+} from "@/lib/export";
+import {
+  formatDateRangeVN,
+  formatDateVN,
+  formatTime24h,
+  formatVND,
+} from "@/lib/format";
+import { buildGoogleMapsUrl, getTripDays } from "@/lib/store";
+import { cn } from "@/lib/utils";
+import type {
+  ExpenseCategory,
+  ExpenseItem,
+  ItineraryItem,
+  PlaceCategory,
+  PlaceItem,
+  PlaceStatus,
+  TripMember,
+} from "@/types/pockettrip";
+
+const PLACE_CATEGORY_LABELS: Record<PlaceCategory, string> = {
+  hotel: "Khách sạn",
+  food: "Quán ăn",
+  cafe: "Cà phê",
+  spot: "Tham quan",
+};
+
+const PLACE_STATUS_LABELS: Record<PlaceStatus, string> = {
+  planned: "Dự phòng",
+  booked: "Đã đặt",
+  visited: "Đã ghé",
+};
+
+const NEXT_PLACE_STATUS: Record<PlaceStatus, PlaceStatus> = {
+  planned: "booked",
+  booked: "visited",
+  visited: "planned",
+};
+
+const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  food: "Ăn uống",
+  hotel: "Khách sạn",
+  transport: "Di chuyển",
+  ticket: "Vé / Tham quan",
+  shopping: "Mua sắm",
+  other: "Khác",
+};
+
+export default function HomePage() {
+  const {
+    state,
+    authUser,
+    activeTrip,
+    activeMembers,
+    currentMember,
+    activeItinerary,
+    activePlaces,
+    activeExpenses,
+    authenticateUser,
+    logoutUser,
+    setActiveTrip,
+    addTrip,
+    updateTrip,
+    deleteTrip,
+    addMember,
+    removeMember,
+    setCurrentMember,
+    addItineraryItem,
+    updateItineraryItem,
+    deleteItineraryItem,
+    toggleItineraryDone,
+    moveItineraryItem,
+    addPlace,
+    updatePlace,
+    deletePlace,
+    addExpense,
+    updateExpense,
+    deleteExpense,
+    importStoreData,
+    resetToSeed,
+    isSyncing,
+    syncWithDatabase,
+  } = usePocketTrip();
+
+  const [activeTab, setActiveTab] = React.useState<AppTabKey>("overview");
+  const [switcherOpen, setSwitcherOpen] = React.useState(false);
+  const [groupSheetOpen, setGroupSheetOpen] = React.useState(false);
+  const [authSheetOpen, setAuthSheetOpen] = React.useState(false);
+
+  // Trip sheet state
+  const [tripSheetOpen, setTripSheetOpen] = React.useState(false);
+  const [editingTripMode, setEditingTripMode] = React.useState(false);
+
+  // Quick expense sheet state
+  const [quickExpenseOpen, setQuickExpenseOpen] = React.useState(false);
+  const [editingExpense, setEditingExpense] =
+    React.useState<ExpenseItem | null>(null);
+
+  // Itinerary sheet & filter state
+  const [selectedItineraryDay, setSelectedItineraryDay] = React.useState<
+    number | "all"
+  >("all");
+  const [itinerarySheetOpen, setItinerarySheetOpen] = React.useState(false);
+  const [editingItineraryItem, setEditingItineraryItem] =
+    React.useState<ItineraryItem | null>(null);
+
+  // Place sheet & filter state
+  const [selectedPlaceCategory, setSelectedPlaceCategory] = React.useState<
+    PlaceCategory | "all"
+  >("all");
+  const [selectedPlaceStatus, setSelectedPlaceStatus] = React.useState<
+    PlaceStatus | "all"
+  >("all");
+  const [placeSheetOpen, setPlaceSheetOpen] = React.useState(false);
+  const [editingPlace, setEditingPlace] = React.useState<PlaceItem | null>(
+    null
+  );
+
+  // Expense filter state
+  const [selectedExpenseCategory, setSelectedExpenseCategory] = React.useState<
+    ExpenseCategory | "all"
+  >("all");
+  const [selectedExpenseDay, setSelectedExpenseDay] = React.useState<
+    number | "all"
+  >("all");
+  const [selectedExpensePayer, setSelectedExpensePayer] = React.useState<
+    string | "all"
+  >("all");
+
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const tripDays = React.useMemo(
+    () => getTripDays(activeTrip, activeItinerary),
+    [activeTrip, activeItinerary]
+  );
+
+  const memberMap = React.useMemo(
+    () => new Map<string, TripMember>(activeMembers.map((m) => [m.id, m])),
+    [activeMembers]
+  );
+
+  const resolveExpensePayer = React.useCallback(
+    (expense: ExpenseItem): TripMember => {
+      if (expense.paidByMemberId && memberMap.has(expense.paidByMemberId)) {
+        return memberMap.get(expense.paidByMemberId)!;
+      }
+      return currentMember;
+    },
+    [memberMap, currentMember]
+  );
+
+  const spentByMember = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of activeMembers) {
+      map.set(m.id, 0);
+    }
+    for (const exp of activeExpenses) {
+      const payer = resolveExpensePayer(exp);
+      map.set(payer.id, (map.get(payer.id) ?? 0) + exp.amountInBase);
+    }
+    return map;
+  }, [activeMembers, activeExpenses, resolveExpensePayer]);
+
+  const handleSelectTrip = React.useCallback(
+    (tripId: string) => {
+      setSelectedItineraryDay("all");
+      setSelectedExpenseDay("all");
+      setSelectedExpensePayer("all");
+      setActiveTrip(tripId);
+    },
+    [setActiveTrip]
+  );
+
+  const budgetSummary = React.useMemo(() => {
+    if (!activeTrip) {
+      return {
+        totalBudget: 0,
+        totalSpent: 0,
+        remainingBalance: 0,
+        spentPercentage: 0,
+        rawPercentage: 0,
+        isOverBudget: false,
+        isNearLimit: false,
+      };
+    }
+    return calculateBudgetSummary(activeTrip, activeExpenses);
+  }, [activeTrip, activeExpenses]);
+
+  const categoryBreakdown = React.useMemo(
+    () => calculateCategoryBreakdown(activeExpenses, activeTrip?.id),
+    [activeExpenses, activeTrip?.id]
+  );
+
+  const placeMap = React.useMemo(
+    () => new Map(activePlaces.map((p) => [p.id, p])),
+    [activePlaces]
+  );
+
+  const filteredItinerary = React.useMemo(() => {
+    if (selectedItineraryDay === "all") {
+      return activeItinerary;
+    }
+    return activeItinerary.filter(
+      (item) => item.dayNumber === selectedItineraryDay
+    );
+  }, [activeItinerary, selectedItineraryDay]);
+
+  const filteredPlaces = React.useMemo(() => {
+    return activePlaces.filter((place) => {
+      if (
+        selectedPlaceCategory !== "all" &&
+        place.category !== selectedPlaceCategory
+      ) {
+        return false;
+      }
+      if (
+        selectedPlaceStatus !== "all" &&
+        place.status !== selectedPlaceStatus
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [activePlaces, selectedPlaceCategory, selectedPlaceStatus]);
+
+  const filteredExpenses = React.useMemo(() => {
+    return activeExpenses.filter((expense) => {
+      if (
+        selectedExpenseCategory !== "all" &&
+        expense.category !== selectedExpenseCategory
+      ) {
+        return false;
+      }
+      if (
+        selectedExpenseDay !== "all" &&
+        expense.dayNumber !== selectedExpenseDay
+      ) {
+        return false;
+      }
+      if (selectedExpensePayer !== "all") {
+        const payer = resolveExpensePayer(expense);
+        if (payer.id !== selectedExpensePayer) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    activeExpenses,
+    selectedExpenseCategory,
+    selectedExpenseDay,
+    selectedExpensePayer,
+    resolveExpensePayer,
+  ]);
+
+  const safeDateRange = React.useMemo(() => {
+    if (!activeTrip) return "Chưa chọn ngày";
+    const formatted = formatDateRangeVN(
+      activeTrip.startDate,
+      activeTrip.endDate
+    );
+    return formatted && formatted !== "--/--/----"
+      ? formatted
+      : "Chưa chọn ngày";
+  }, [activeTrip]);
+
+  const handleOpenCreateTrip = () => {
+    setEditingTripMode(false);
+    setTripSheetOpen(true);
+  };
+
+  const handleOpenEditTrip = () => {
+    setEditingTripMode(true);
+    setTripSheetOpen(true);
+  };
+
+  const handleOpenQuickAddExpense = () => {
+    setEditingExpense(null);
+    setQuickExpenseOpen(true);
+  };
+
+  const handleOpenEditExpense = (expense: ExpenseItem) => {
+    setEditingExpense(expense);
+    setQuickExpenseOpen(true);
+  };
+
+  const handleOpenAddItinerary = () => {
+    setEditingItineraryItem(null);
+    setItinerarySheetOpen(true);
+  };
+
+  const handleOpenEditItinerary = (item: ItineraryItem) => {
+    setEditingItineraryItem(item);
+    setItinerarySheetOpen(true);
+  };
+
+  const handleOpenAddPlace = () => {
+    setEditingPlace(null);
+    setPlaceSheetOpen(true);
+  };
+
+  const handleOpenEditPlace = (place: PlaceItem) => {
+    setEditingPlace(place);
+    setPlaceSheetOpen(true);
+  };
+
+  const handleImportFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importStoreData(text);
+      if (res.ok) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } catch {
+      toast.error("Không thể đọc file sao lưu.");
+    }
+  };
+
+  return (
+    <MobileShell>
+      <TopHeader
+        activeTrip={activeTrip}
+        onOpenTripSwitcher={() => setSwitcherOpen(true)}
+      />
+
+      <main className="flex-1 space-y-4 px-4 pt-4 pb-44 tabular-nums">
+        {activeTab === "overview" ? (
+          <>
+            <section
+              aria-labelledby="budget-hero-heading"
+              className="rounded-2xl border border-border bg-card p-4 shadow-xs"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2
+                    id="budget-hero-heading"
+                    className="text-xs font-semibold text-muted-foreground"
+                  >
+                    Số dư còn lại
+                  </h2>
+                  <p className="mt-1 text-2xl font-bold tracking-tight text-foreground tabular-nums">
+                    {formatVND(budgetSummary.remainingBalance)}
+                  </p>
+                </div>
+                <span
+                  className={
+                    budgetSummary.isOverBudget
+                      ? "shrink-0 rounded-lg bg-destructive px-2.5 py-1 text-xs font-semibold text-destructive-foreground tabular-nums"
+                      : "shrink-0 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-foreground tabular-nums"
+                  }
+                >
+                  {budgetSummary.isOverBudget
+                    ? "Vượt ngân sách"
+                    : `Đã dùng ${budgetSummary.spentPercentage}%`}
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-2.5">
+                <Progress
+                  value={budgetSummary.spentPercentage}
+                  aria-label="Tiến độ chi tiêu ngân sách"
+                />
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="rounded-xl bg-secondary/70 p-2.5">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      Tổng đã chi
+                    </p>
+                    <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
+                      {formatVND(budgetSummary.totalSpent)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-secondary/70 p-2.5 text-right">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      Tổng ngân sách
+                    </p>
+                    <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
+                      {formatVND(budgetSummary.totalBudget)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section
+              aria-labelledby="trip-group-heading"
+              className="rounded-2xl border border-border bg-card p-4 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2
+                    id="trip-group-heading"
+                    className="flex items-center gap-1.5 text-sm font-semibold text-foreground"
+                  >
+                    <Users
+                      className="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>Nhóm chuyến đi ({activeMembers.length})</span>
+                  </h2>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+                    Người tạo mặc định: {currentMember.name} (
+                    {currentMember.phone})
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAuthSheetOpen(true)}
+                    className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-border bg-secondary px-2.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <LogIn
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>{authUser ? "Tài khoản" : "Đăng nhập"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGroupSheetOpen(true)}
+                    className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <UserPlus
+                      className="size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>Mời SĐT</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {activeMembers.map((member) => {
+                  const isMe = member.id === currentMember.id;
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      onClick={() => {
+                        setCurrentMember(member.id);
+                        toast.success(
+                          `Đang tạo khoản chi dưới tên "${member.name}".`
+                        );
+                      }}
+                      className={cn(
+                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        isMe
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-secondary/50 text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      <Phone
+                        className="size-3 shrink-0 text-primary"
+                        aria-hidden="true"
+                      />
+                      <span>{member.name}</span>
+                      <span className="text-muted-foreground tabular-nums">
+                        · {member.phone}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section
+              aria-labelledby="trip-overview-summary"
+              className="rounded-2xl border border-border bg-card p-4 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2
+                    id="trip-overview-summary"
+                    className="text-sm font-semibold text-foreground"
+                  >
+                    Tóm tắt chuyến đi
+                  </h2>
+                  <p className="mt-0.5 text-xs font-medium text-muted-foreground tabular-nums">
+                    {safeDateRange}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenEditTrip}
+                  aria-label="Chỉnh sửa chuyến đi"
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Sửa</span>
+                </button>
+              </div>
+
+              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
+                  <p className="text-lg font-bold text-foreground tabular-nums">
+                    {activeItinerary.length}
+                  </p>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Hoạt động
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
+                  <p className="text-lg font-bold text-foreground tabular-nums">
+                    {activePlaces.length}
+                  </p>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Địa điểm
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
+                  <p className="text-lg font-bold text-foreground tabular-nums">
+                    {activeExpenses.length}
+                  </p>
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Khoản chi
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleOpenQuickAddExpense}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Nhập khoản chi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("itinerary")}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <CalendarDays
+                    className="size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Xem lịch trình</span>
+                </button>
+              </div>
+            </section>
+          </>
+        ) : null}
+
+        {activeTab === "itinerary" ? (
+          <section
+            aria-labelledby="itinerary-tab-heading"
+            className="space-y-3"
+          >
+            <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h1
+                    id="itinerary-tab-heading"
+                    className="text-base font-semibold text-foreground"
+                  >
+                    Lịch trình theo ngày
+                  </h1>
+                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                    {activeItinerary.length} hoạt động trong chuyến đi
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenAddItinerary}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Thêm</span>
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedItineraryDay("all")}
+                  className={cn(
+                    "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring",
+                    selectedItineraryDay === "all"
+                      ? "border-primary bg-accent text-accent-foreground"
+                      : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                  )}
+                >
+                  Tất cả
+                </button>
+                {tripDays.map((day) => {
+                  const active = selectedItineraryDay === day.dayNumber;
+                  return (
+                    <button
+                      key={day.dayNumber}
+                      type="button"
+                      onClick={() => setSelectedItineraryDay(day.dayNumber)}
+                      className={cn(
+                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring",
+                        active
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      Ngày {day.dayNumber}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {filteredItinerary.length === 0 ? (
+              <div className="rounded-2xl border border-border bg-card p-6 text-center">
+                <p className="text-sm font-semibold text-foreground">
+                  Chưa có hoạt động nào trong lịch trình
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Nhấn nút Thêm để tạo mốc thời gian và hoạt động mới.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredItinerary.map((item) => {
+                  const formattedDate = formatDateVN(item.date);
+                  const safeDate =
+                    formattedDate !== "--/--/----" ? formattedDate : "";
+                  const linkedPlace = item.placeId
+                    ? placeMap.get(item.placeId)
+                    : undefined;
+
+                  return (
+                    <article
+                      key={item.id}
+                      className="rounded-xl border border-border bg-card p-3.5 shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-semibold text-primary tabular-nums">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          <Clock
+                            className="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="tabular-nums">
+                            Ngày {item.dayNumber} ·{" "}
+                            {formatTime24h(item.startTime)}
+                          </span>
+                        </span>
+                        {safeDate ? (
+                          <span className="text-muted-foreground tabular-nums">
+                            {safeDate}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <h2
+                        className={cn(
+                          "mt-1.5 text-sm font-semibold text-foreground",
+                          item.isDone && "line-through"
+                        )}
+                      >
+                        {item.title}
+                      </h2>
+
+                      {item.notes ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {item.notes}
+                        </p>
+                      ) : null}
+
+                      {linkedPlace ? (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-secondary/70 px-2.5 py-1.5 text-xs">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium text-foreground">
+                            <MapPin
+                              className="size-3.5 shrink-0 text-primary"
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{linkedPlace.name}</span>
+                          </span>
+                          <a
+                            href={buildGoogleMapsUrl(
+                              linkedPlace,
+                              activeTrip?.destination
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Chỉ đường Google Maps tới ${linkedPlace.name}`}
+                            className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <span>Bản đồ</span>
+                            <ExternalLink
+                              className="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                          </a>
+                        </div>
+                      ) : null}
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleItineraryDone(item.id)}
+                          aria-label={
+                            item.isDone
+                              ? `Đánh dấu chưa xong: ${item.title}`
+                              : `Đánh dấu hoàn thành: ${item.title}`
+                          }
+                          className={cn(
+                            "touch-target inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            item.isDone
+                              ? "border-primary bg-accent text-accent-foreground"
+                              : "border-border bg-secondary text-foreground hover:bg-muted"
+                          )}
+                        >
+                          {item.isDone ? (
+                            <CheckCircle2
+                              className="size-4 shrink-0 text-primary"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Circle
+                              className="size-4 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>
+                            {item.isDone ? "Đã hoàn thành" : "Sắp diễn ra"}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => moveItineraryItem(item.id, "up")}
+                            aria-label={`Chuyển lên: ${item.title}`}
+                            className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <ArrowUp className="size-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveItineraryItem(item.id, "down")}
+                            aria-label={`Chuyển xuống: ${item.title}`}
+                            className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <ArrowDown className="size-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditItinerary(item)}
+                            aria-label={`Chỉnh sửa: ${item.title}`}
+                            className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <Pencil className="size-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        {activeTab === "places" ? (
+          <section aria-labelledby="places-tab-heading" className="space-y-3">
+            <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h1
+                    id="places-tab-heading"
+                    className="text-base font-semibold text-foreground"
+                  >
+                    Danh sách Địa điểm
+                  </h1>
+                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                    {activePlaces.length} địa điểm đã lưu
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenAddPlace}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Thêm</span>
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { key: "all", label: "Tất cả" },
+                    { key: "hotel", label: "Khách sạn" },
+                    { key: "food", label: "Quán ăn" },
+                    { key: "cafe", label: "Cà phê" },
+                    { key: "spot", label: "Tham quan" },
+                  ] as const
+                ).map((cat) => {
+                  const active = selectedPlaceCategory === cat.key;
+                  return (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => setSelectedPlaceCategory(cat.key)}
+                      className={cn(
+                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        active
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { key: "all", label: "Mọi trạng thái" },
+                    { key: "planned", label: "Dự phòng" },
+                    { key: "booked", label: "Đã đặt" },
+                    { key: "visited", label: "Đã ghé" },
+                  ] as const
+                ).map((st) => {
+                  const active = selectedPlaceStatus === st.key;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => setSelectedPlaceStatus(st.key)}
+                      className={cn(
+                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        active
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {filteredPlaces.length === 0 ? (
+              <div className="rounded-2xl border border-border bg-card p-6 text-center">
+                <p className="text-sm font-semibold text-foreground">
+                  Chưa có địa điểm nào phù hợp
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Nhấn nút Thêm để lưu khách sạn, quán ăn hoặc điểm tham quan.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredPlaces.map((place) => {
+                  const mapsHref = buildGoogleMapsUrl(
+                    place,
+                    activeTrip?.destination
+                  );
+                  return (
+                    <article
+                      key={place.id}
+                      className="rounded-xl border border-border bg-card p-3.5 shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h2 className="text-sm font-semibold text-foreground">
+                            {place.name}
+                          </h2>
+                          <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <MapPin
+                              className="size-3.5 shrink-0 text-primary"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {PLACE_CATEGORY_LABELS[place.category]}
+                              {place.area ? ` · ${place.area}` : ""}
+                            </span>
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextStatus = NEXT_PLACE_STATUS[place.status];
+                            updatePlace(place.id, { status: nextStatus });
+                            toast.success(
+                              `Đã chuyển "${place.name}" sang ${PLACE_STATUS_LABELS[nextStatus]}.`
+                            );
+                          }}
+                          aria-label={`Đổi trạng thái ${place.name}: hiện tại ${PLACE_STATUS_LABELS[place.status]}`}
+                          className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-border bg-secondary px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          {PLACE_STATUS_LABELS[place.status]}
+                        </button>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground tabular-nums">
+                        {typeof place.estimatedCost === "number" ? (
+                          <span className="font-semibold tabular-nums">
+                            Dự kiến: {formatVND(place.estimatedCost)}
+                          </span>
+                        ) : null}
+                        {place.bookingCode ? (
+                          <span className="rounded-md bg-secondary px-2 py-0.5 font-medium tabular-nums">
+                            Mã: {place.bookingCode}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {place.notes ? (
+                        <p className="mt-1.5 text-xs text-muted-foreground">
+                          {place.notes}
+                        </p>
+                      ) : null}
+
+                      <div className="mt-3 flex items-center gap-2 border-t border-border pt-2.5">
+                        <a
+                          href={mapsHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Mở Google Maps cho ${place.name}`}
+                          className="touch-target inline-flex min-h-[44px] min-w-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          <MapPin
+                            className="size-3.5 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span>Mở Google Maps</span>
+                          <ExternalLink
+                            className="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditPlace(place)}
+                          aria-label={`Chỉnh sửa ${place.name}`}
+                          className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          <span>Sửa</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        {activeTab === "expenses" ? (
+          <section aria-labelledby="expenses-tab-heading" className="space-y-3">
+            <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h1
+                    id="expenses-tab-heading"
+                    className="text-base font-semibold text-foreground"
+                  >
+                    Sổ chi tiêu
+                  </h1>
+                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                    Số dư còn lại: {formatVND(budgetSummary.remainingBalance)}
+                  </p>
+                </div>
+                <span className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-foreground tabular-nums">
+                  {formatVND(budgetSummary.totalSpent)}
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-2 border-t border-border pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-foreground">
+                    Người chi trong nhóm ({activeMembers.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setGroupSheetOpen(true)}
+                    className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-border bg-secondary px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <UserPlus
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>Mời SĐT</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExpensePayer("all")}
+                    className={cn(
+                      "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                      selectedExpensePayer === "all"
+                        ? "border-primary bg-accent text-accent-foreground"
+                        : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                    )}
+                  >
+                    Tất cả người chi
+                  </button>
+                  {activeMembers.map((member) => {
+                    const active = selectedExpensePayer === member.id;
+                    const memberSpent = spentByMember.get(member.id) ?? 0;
+                    return (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onClick={() => setSelectedExpensePayer(member.id)}
+                        className={cn(
+                          "touch-target inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                          active
+                            ? "border-primary bg-accent text-accent-foreground"
+                            : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                        )}
+                      >
+                        <span>{member.name}</span>
+                        <span className="text-muted-foreground tabular-nums">
+                          ({formatVND(memberSpent)})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-3 space-y-2 border-t border-border pt-3">
+                <p className="text-xs font-semibold text-foreground">
+                  Cơ cấu chi tiêu theo danh mục
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {EXPENSE_CATEGORIES.map((cat) => {
+                    const catSpent = categoryBreakdown[cat.key] ?? 0;
+                    const pct =
+                      budgetSummary.totalSpent > 0
+                        ? Math.round(
+                            (catSpent / budgetSummary.totalSpent) * 100
+                          )
+                        : 0;
+                    return (
+                      <div
+                        key={cat.key}
+                        className="rounded-xl border border-border bg-secondary/40 p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs">
+                          <span className="truncate font-medium text-muted-foreground">
+                            {cat.label}
+                          </span>
+                          <span className="shrink-0 font-semibold text-foreground tabular-nums">
+                            {pct}%
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs font-bold text-foreground tabular-nums">
+                          {formatVND(catSpent)}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3">
+                <button
+                  type="button"
+                  onClick={() => setSelectedExpenseCategory("all")}
+                  className={cn(
+                    "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                    selectedExpenseCategory === "all"
+                      ? "border-primary bg-accent text-accent-foreground"
+                      : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                  )}
+                >
+                  Tất cả
+                </button>
+                {EXPENSE_CATEGORIES.map((cat) => {
+                  const active = selectedExpenseCategory === cat.key;
+                  return (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => setSelectedExpenseCategory(cat.key)}
+                      className={cn(
+                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        active
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {filteredExpenses.length === 0 ? (
+              <div className="rounded-2xl border border-border bg-card p-6 text-center">
+                <p className="text-sm font-semibold text-foreground">
+                  Chưa có khoản chi tiêu nào
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Nhấn nút + Chi tiêu để ghi khoản chi mới trong dưới 5 giây.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredExpenses.map((expense) => {
+                  const formattedDate = formatDateVN(expense.date);
+                  const safeDate =
+                    formattedDate !== "--/--/----" ? formattedDate : "";
+                  const payer = resolveExpensePayer(expense);
+                  return (
+                    <article
+                      key={expense.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-2xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <ReceiptText
+                            className="size-3.5 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <h2 className="truncate text-sm font-semibold text-foreground">
+                            {expense.note ||
+                              EXPENSE_CATEGORY_LABELS[expense.category]}
+                          </h2>
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                          {EXPENSE_CATEGORY_LABELS[expense.category]}
+                          {safeDate ? ` · ${safeDate}` : ""}
+                        </p>
+                        <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground tabular-nums">
+                          <UserCheck
+                            className="size-3 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="tabular-nums">
+                            Người chi: {payer.name} ({payer.phone})
+                          </span>
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <p className="text-sm font-bold text-foreground tabular-nums">
+                          {formatVND(expense.amountInBase)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditExpense(expense)}
+                          aria-label={`Chỉnh sửa khoản chi ${expense.note || EXPENSE_CATEGORY_LABELS[expense.category]}`}
+                          className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        {activeTab === "settings" ? (
+          <section aria-labelledby="settings-tab-heading" className="space-y-3">
+            <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center gap-2">
+                <ShieldCheck
+                  className="size-5 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+                <h1
+                  id="settings-tab-heading"
+                  className="text-base font-semibold text-foreground"
+                >
+                  Cài đặt & Sao lưu dữ liệu
+                </h1>
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Dữ liệu được lưu trữ cục bộ bền vững và hỗ trợ xuất/nhập file
+                JSON hoặc bảng tính CSV.
+              </p>
+
+              <div className="mt-3 rounded-xl bg-secondary/70 p-3 text-xs text-foreground">
+                <div className="flex items-center justify-between py-1">
+                  <span className="font-medium text-muted-foreground">
+                    Đơn vị tiền tệ mặc định
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    VND (₫)
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="font-medium text-muted-foreground">
+                    Số chuyến đi đã lưu
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {state.trips.length} chuyến đi
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="font-medium text-muted-foreground">
+                    Thành viên nhóm hiện tại
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {activeMembers.length} thành viên
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAuthSheetOpen(true)}
+                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <LogIn
+                    className="size-4 shrink-0 text-primary"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {authUser
+                      ? `Tài khoản: ${authUser.name} (${authUser.phone})`
+                      : "Đăng nhập / Tạo tài khoản (theo SĐT)"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await syncWithDatabase();
+                    if (ok) {
+                      toast.success(
+                        "Đã đồng bộ dữ liệu mới nhất từ Supabase PostgreSQL."
+                      );
+                    } else {
+                      toast.error(
+                        "Không thể kết nối tới cơ sở dữ liệu, đang dùng dữ liệu cục bộ."
+                      );
+                    }
+                  }}
+                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-primary bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <RotateCcw
+                    className={cn(
+                      "size-4 shrink-0 text-primary",
+                      isSyncing && "animate-spin"
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isSyncing
+                      ? "Đang đồng bộ Supabase DB..."
+                      : "Đồng bộ ngay với Supabase DB"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const json = exportStoreToJSON(state);
+                    downloadTextFile(
+                      "pockettrip-backup.json",
+                      json,
+                      "application/json;charset=utf-8"
+                    );
+                    toast.success("Đã xuất file sao lưu JSON.");
+                  }}
+                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Download className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Xuất toàn bộ dữ liệu (.JSON)</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!activeTrip) return;
+                      const csv = exportTripExpensesToCSV(
+                        activeTrip,
+                        activeExpenses,
+                        activeMembers
+                      );
+                      downloadTextFile(
+                        `pockettrip-chitieu-${activeTrip.id}.csv`,
+                        csv,
+                        "text/csv;charset=utf-8"
+                      );
+                      toast.success("Đã xuất bảng chi tiêu CSV.");
+                    }}
+                    className="touch-target inline-flex min-h-[48px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <FileSpreadsheet
+                      className="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>Xuất Chi tiêu (.CSV)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!activeTrip) return;
+                      const csv = exportTripItineraryToCSV(
+                        activeTrip,
+                        activeItinerary,
+                        activePlaces
+                      );
+                      downloadTextFile(
+                        `pockettrip-lichtrinh-${activeTrip.id}.csv`,
+                        csv,
+                        "text/csv;charset=utf-8"
+                      );
+                      toast.success("Đã xuất lịch trình CSV.");
+                    }}
+                    className="touch-target inline-flex min-h-[48px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <FileText
+                      className="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>Xuất Lịch trình (.CSV)</span>
+                  </button>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFileChange}
+                  className="sr-only"
+                  aria-label="Chọn file JSON sao lưu"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <Upload className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Nhập file sao lưu (.JSON)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetToSeed();
+                    toast.success("Đã khôi phục dữ liệu mẫu Đà Lạt.");
+                  }}
+                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <RotateCcw className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Khôi phục dữ liệu mẫu</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : null}
+      </main>
+
+      <BottomNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onOpenQuickAdd={handleOpenQuickAddExpense}
+      />
+
+      <TripSwitcherSheet
+        open={switcherOpen}
+        onOpenChange={setSwitcherOpen}
+        trips={state.trips}
+        activeTripId={activeTrip?.id ?? state.activeTripId}
+        onSelectTrip={handleSelectTrip}
+        onOpenNewTrip={handleOpenCreateTrip}
+      />
+
+      <AuthSheet
+        open={authSheetOpen}
+        onOpenChange={setAuthSheetOpen}
+        authUser={authUser}
+        onAuthenticated={authenticateUser}
+        onLogout={logoutUser}
+      />
+
+      <GroupMembersSheet
+        open={groupSheetOpen}
+        onOpenChange={setGroupSheetOpen}
+        members={activeMembers}
+        currentMemberId={currentMember.id}
+        expenses={activeExpenses}
+        onInviteMember={addMember}
+        onSelectCurrentMember={setCurrentMember}
+        onRemoveMember={removeMember}
+        onOpenAuthSheet={() => setAuthSheetOpen(true)}
+      />
+
+      <NewTripSheet
+        open={tripSheetOpen}
+        onOpenChange={setTripSheetOpen}
+        editingTrip={editingTripMode ? activeTrip : null}
+        canDelete={state.trips.length > 1}
+        onCreateTrip={addTrip}
+        onUpdateTrip={updateTrip}
+        onDeleteTrip={deleteTrip}
+      />
+
+      <QuickExpenseSheet
+        open={quickExpenseOpen}
+        onOpenChange={setQuickExpenseOpen}
+        editingExpense={editingExpense}
+        tripDays={tripDays}
+        members={activeMembers}
+        defaultPayerId={currentMember.id}
+        defaultDate={activeTrip?.startDate ?? "2026-12-10"}
+        onAddExpense={addExpense}
+        onUpdateExpense={updateExpense}
+        onDeleteExpense={deleteExpense}
+      />
+
+      <ItineraryItemSheet
+        open={itinerarySheetOpen}
+        onOpenChange={setItinerarySheetOpen}
+        editingItem={editingItineraryItem}
+        defaultDayNumber={
+          typeof selectedItineraryDay === "number" ? selectedItineraryDay : 1
+        }
+        tripDays={tripDays}
+        places={activePlaces}
+        onAdd={addItineraryItem}
+        onUpdate={updateItineraryItem}
+        onDelete={deleteItineraryItem}
+      />
+
+      <PlaceItemSheet
+        open={placeSheetOpen}
+        onOpenChange={setPlaceSheetOpen}
+        editingPlace={editingPlace}
+        onAdd={addPlace}
+        onUpdate={updatePlace}
+        onDelete={deletePlace}
+      />
+    </MobileShell>
+  );
+}
