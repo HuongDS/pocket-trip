@@ -62,6 +62,7 @@ export interface PlaceItem {
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
+  paidByMemberId?: string;
   bookingCode?: string;
   notes?: string;
 }

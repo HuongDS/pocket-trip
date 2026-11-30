@@ -192,7 +192,7 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
     expect(state.itineraryItems.some((i) => i.id === item2.id)).toBe(false);
   });
 
-  it("handles place CRUD and Google Maps URL generation", () => {
+  it("handles place CRUD, Google Maps URL generation, and auto-syncs booked/visited places to expenses", () => {
     let state = createEmptyStoreData();
     const tripId = "trip-place";
 
@@ -201,20 +201,36 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       name: "Quán Nướng Ngói Cu Đức",
       category: "food",
       status: "planned",
-      area: "Nguyễn Lương Bằng, Đà Lạt",
       estimatedCost: 350_000,
     });
 
     state = pocketTripReducer(state, addPlaceAction(place));
     expect(state.places.some((p) => p.id === place.id)).toBe(true);
+    // Planned place does not create an expense yet
+    expect(state.expenses.some((e) => e.id === `exp-place-${place.id}`)).toBe(
+      false
+    );
 
+    // Updating status to booked with paidByMemberId automatically syncs to expenses
     state = pocketTripReducer(
       state,
-      updatePlaceAction(place.id, { status: "booked", bookingCode: "CD-99" })
+      updatePlaceAction(place.id, {
+        status: "booked",
+        paidByMemberId: "mem-1",
+        bookingCode: "CD-99",
+      })
     );
     const updatedPlace = state.places.find((p) => p.id === place.id)!;
     expect(updatedPlace.status).toBe("booked");
-    expect(updatedPlace.bookingCode).toBe("CD-99");
+    expect(updatedPlace.paidByMemberId).toBe("mem-1");
+
+    const syncedExpense = state.expenses.find(
+      (e) => e.id === `exp-place-${place.id}`
+    );
+    expect(syncedExpense).toBeDefined();
+    expect(syncedExpense?.amountInBase).toBe(350_000);
+    expect(syncedExpense?.paidByMemberId).toBe("mem-1");
+    expect(syncedExpense?.category).toBe("food");
 
     const generatedUrl = buildGoogleMapsUrl(updatedPlace, "Đà Lạt");
     expect(generatedUrl).toContain(
@@ -224,8 +240,12 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       "Quán Nướng Ngói Cu Đức"
     );
 
+    // Deleting the place also removes its synced expense
     state = pocketTripReducer(state, deletePlaceAction(place.id));
     expect(state.places.some((p) => p.id === place.id)).toBe(false);
+    expect(state.expenses.some((e) => e.id === `exp-place-${place.id}`)).toBe(
+      false
+    );
   });
 
   it("updates and deletes expenses and generates trip days and CSV/JSON exports with payer info", () => {
@@ -252,7 +272,7 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       tripId: trip.id,
       name: "Homestay Đồi Thông",
       category: "hotel",
-      status: "booked",
+      status: "planned",
     });
     state = pocketTripReducer(state, addPlaceAction(place));
 

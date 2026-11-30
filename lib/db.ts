@@ -129,10 +129,14 @@ export async function ensureDatabaseSchema(): Promise<void> {
           area TEXT,
           maps_url TEXT,
           estimated_cost BIGINT,
+          paid_by_member_id TEXT,
           booking_code TEXT,
           notes TEXT,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
+
+        ALTER TABLE pockettrip_places
+          ADD COLUMN IF NOT EXISTS paid_by_member_id TEXT;
 
         CREATE TABLE IF NOT EXISTS pockettrip_expenses (
           id TEXT PRIMARY KEY,
@@ -412,8 +416,8 @@ export async function saveStoreToDatabase(
       const p = data.places[i];
       await client.query(
         `INSERT INTO pockettrip_places
-          (id, trip_id, name, category, status, area, maps_url, estimated_cost, booking_code, notes, sort_index)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          (id, trip_id, name, category, status, area, maps_url, estimated_cost, paid_by_member_id, booking_code, notes, sort_index)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           p.id,
           p.tripId,
@@ -423,6 +427,7 @@ export async function saveStoreToDatabase(
           p.area ?? null,
           p.mapsUrl ?? null,
           p.estimatedCost !== undefined ? Math.round(p.estimatedCost) : null,
+          p.paidByMemberId ?? null,
           p.bookingCode ?? null,
           p.notes ?? null,
           i,
@@ -565,6 +570,9 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
     ...(row.maps_url ? { mapsUrl: String(row.maps_url) } : {}),
     ...(row.estimated_cost !== null && row.estimated_cost !== undefined
       ? { estimatedCost: Number(row.estimated_cost) }
+      : {}),
+    ...(row.paid_by_member_id
+      ? { paidByMemberId: String(row.paid_by_member_id) }
       : {}),
     ...(row.booking_code ? { bookingCode: String(row.booking_code) } : {}),
     ...(row.notes ? { notes: String(row.notes) } : {}),

@@ -11,12 +11,15 @@ import type {
   PlaceCategory,
   PlaceItem,
   PlaceStatus,
+  TripMember,
 } from "@/types/pockettrip";
 
 export interface PlaceItemSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingPlace?: PlaceItem | null;
+  members?: readonly TripMember[];
+  defaultPayerId?: string;
   onAdd: (input: NewPlaceInput) => void;
   onUpdate: (id: string, updates: UpdatePlaceInput) => void;
   onDelete: (id: string) => void;
@@ -45,10 +48,20 @@ function parseOptionalCost(raw: string): number | undefined {
 function PlaceItemForm({
   onOpenChange,
   editingPlace,
+  members = [],
+  defaultPayerId = "",
   onAdd,
   onUpdate,
   onDelete,
 }: Omit<PlaceItemSheetProps, "open">) {
+  const initialPayerId =
+    (editingPlace?.paidByMemberId &&
+    members.some((m) => m.id === editingPlace.paidByMemberId)
+      ? editingPlace.paidByMemberId
+      : defaultPayerId) ||
+    members[0]?.id ||
+    "";
+
   const [name, setName] = React.useState(editingPlace?.name ?? "");
   const [category, setCategory] = React.useState<PlaceCategory>(
     editingPlace?.category ?? "food"
@@ -56,17 +69,20 @@ function PlaceItemForm({
   const [status, setStatus] = React.useState<PlaceStatus>(
     editingPlace?.status ?? "planned"
   );
-  const [area, setArea] = React.useState(editingPlace?.area ?? "");
   const [estimatedCost, setEstimatedCost] = React.useState(
     editingPlace?.estimatedCost !== undefined
       ? String(editingPlace.estimatedCost)
       : ""
   );
+  const [paidByMemberId, setPaidByMemberId] =
+    React.useState<string>(initialPayerId);
   const [bookingCode, setBookingCode] = React.useState(
     editingPlace?.bookingCode ?? ""
   );
   const [mapsUrl, setMapsUrl] = React.useState(editingPlace?.mapsUrl ?? "");
   const [notes, setNotes] = React.useState(editingPlace?.notes ?? "");
+
+  const isPaidStatus = status === "booked" || status === "visited";
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -77,31 +93,42 @@ function PlaceItemForm({
     }
 
     const cost = parseOptionalCost(estimatedCost);
+    const resolvedPayerId = isPaidStatus
+      ? paidByMemberId || defaultPayerId || members[0]?.id || undefined
+      : undefined;
 
     if (editingPlace) {
       onUpdate(editingPlace.id, {
         name: trimmedName,
         category,
         status,
-        area: area.trim(),
         estimatedCost: cost ?? -1,
+        paidByMemberId: resolvedPayerId ?? "",
         bookingCode: bookingCode.trim(),
         mapsUrl: mapsUrl.trim(),
         notes: notes.trim(),
       });
-      toast.success("Đã cập nhật thông tin địa điểm.");
+      toast.success(
+        isPaidStatus && cost && cost > 0
+          ? "Đã cập nhật địa điểm và đồng bộ sang Sổ chi tiêu."
+          : "Đã cập nhật thông tin địa điểm."
+      );
     } else {
       onAdd({
         name: trimmedName,
         category,
         status,
-        area: area.trim() || undefined,
         estimatedCost: cost,
+        paidByMemberId: resolvedPayerId,
         bookingCode: bookingCode.trim() || undefined,
         mapsUrl: mapsUrl.trim() || undefined,
         notes: notes.trim() || undefined,
       });
-      toast.success("Đã lưu địa điểm mới.");
+      toast.success(
+        isPaidStatus && cost && cost > 0
+          ? "Đã lưu địa điểm và tự động ghi vào Sổ chi tiêu."
+          : "Đã lưu địa điểm mới."
+      );
     }
     onOpenChange(false);
   };
@@ -173,30 +200,13 @@ function PlaceItemForm({
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="place-area"
-          className="block text-xs font-semibold text-foreground"
-        >
-          Khu vực / Địa chỉ
-        </label>
-        <Input
-          id="place-area"
-          type="text"
-          value={area}
-          onChange={(e) => setArea(e.target.value)}
-          placeholder="Ví dụ: Phường 3, Đà Lạt"
-          className="touch-target min-h-[44px] bg-background text-foreground"
-        />
-      </div>
-
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <label
             htmlFor="place-cost"
             className="block text-xs font-semibold text-foreground"
           >
-            Chi phí dự kiến (VND)
+            {isPaidStatus ? "Số tiền đã chi (VND)" : "Chi phí dự kiến (VND)"}
           </label>
           <Input
             id="place-cost"
@@ -225,6 +235,36 @@ function PlaceItemForm({
           />
         </div>
       </div>
+
+      {isPaidStatus ? (
+        <div className="space-y-1.5 rounded-xl border border-primary/30 bg-accent/60 p-3">
+          <label
+            htmlFor="place-payer"
+            className="block text-xs font-semibold text-foreground"
+          >
+            Người đã chi tiền ở địa điểm này
+          </label>
+          <select
+            id="place-payer"
+            value={paidByMemberId}
+            onChange={(e) => setPaidByMemberId(e.target.value)}
+            className="touch-target flex min-h-[44px] w-full rounded-xl border border-input bg-background px-3 py-2 text-sm font-medium text-foreground tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {members.length === 0 ? (
+              <option value="">Chưa có thành viên</option>
+            ) : (
+              members.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.name} ({member.phone})
+                </option>
+              ))
+            )}
+          </select>
+          <p className="text-[11px] text-muted-foreground">
+            Khoản chi tại địa điểm &quot;{status === "booked" ? "Đã đặt" : "Đã ghé"}&quot; sẽ tự động được cập nhật sang phần Sổ chi tiêu.
+          </p>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5">
         <label
@@ -300,6 +340,8 @@ export function PlaceItemSheet({
   open,
   onOpenChange,
   editingPlace = null,
+  members = [],
+  defaultPayerId = "",
   onAdd,
   onUpdate,
   onDelete,
@@ -312,9 +354,11 @@ export function PlaceItemSheet({
       description="Lưu khách sạn, quán ăn, cà phê & điểm tham quan kèm chỉ đường"
     >
       <PlaceItemForm
-        key={`${open ? "open" : "closed"}-${editingPlace?.id ?? "new"}`}
+        key={`${open ? "open" : "closed"}-${editingPlace?.id ?? "new"}-${defaultPayerId}`}
         onOpenChange={onOpenChange}
         editingPlace={editingPlace}
+        members={members}
+        defaultPayerId={defaultPayerId}
         onAdd={onAdd}
         onUpdate={onUpdate}
         onDelete={onDelete}

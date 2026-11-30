@@ -116,7 +116,6 @@ export default function HomePage() {
     deleteTrip,
     addMember,
     removeMember,
-    setCurrentMember,
     addItineraryItem,
     updateItineraryItem,
     deleteItineraryItem,
@@ -521,41 +520,49 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-wrap gap-1.5">
+              <div className="mt-3 space-y-2">
                 {activeMembers.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
-                    Nhấn &quot;Mời SĐT&quot; hoặc &quot;Đăng nhập&quot; để thêm
-                    thành viên vào nhóm chuyến đi.
+                    Nhấn &quot;Mời SĐT&quot; để thêm bạn đồng hành vào nhóm
+                    chuyến đi.
                   </p>
                 ) : null}
                 {activeMembers.map((member) => {
                   const isMe = member.id === currentMember?.id;
+                  const memberSpent = spentByMember.get(member.id) ?? 0;
                   return (
-                    <button
+                    <div
                       key={member.id}
-                      type="button"
-                      onClick={() => {
-                        setCurrentMember(member.id);
-                        toast.success(
-                          `Đang tạo khoản chi dưới tên "${member.name}".`
-                        );
-                      }}
                       className={cn(
-                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs tabular-nums",
                         isMe
-                          ? "border-primary bg-accent text-accent-foreground"
-                          : "border-border bg-secondary/50 text-foreground hover:bg-secondary"
+                          ? "border-primary/40 bg-accent/60 text-foreground"
+                          : "border-border bg-secondary/40 text-foreground"
                       )}
                     >
-                      <Phone
-                        className="size-3 shrink-0 text-primary"
-                        aria-hidden="true"
-                      />
-                      <span>{member.name}</span>
-                      <span className="text-muted-foreground tabular-nums">
-                        · {member.phone}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold text-foreground">
+                            {member.name}
+                          </span>
+                          {isMe ? (
+                            <span className="shrink-0 rounded-md bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                              Bạn
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 flex items-center gap-1 text-muted-foreground tabular-nums">
+                          <Phone
+                            className="size-3 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="tabular-nums">{member.phone}</span>
+                        </p>
+                      </div>
+                      <span className="shrink-0 font-semibold text-foreground tabular-nums">
+                        Đã chi: {formatVND(memberSpent)}
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -892,61 +899,73 @@ export default function HomePage() {
                 </button>
               </div>
 
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { key: "all", label: "Tất cả" },
-                    { key: "hotel", label: "Khách sạn" },
-                    { key: "food", label: "Quán ăn" },
-                    { key: "cafe", label: "Cà phê" },
-                    { key: "spot", label: "Tham quan" },
-                  ] as const
-                ).map((cat) => {
-                  const active = selectedPlaceCategory === cat.key;
-                  return (
-                    <button
-                      key={cat.key}
-                      type="button"
-                      onClick={() => setSelectedPlaceCategory(cat.key)}
-                      className={cn(
-                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                        active
-                          ? "border-primary bg-accent text-accent-foreground"
-                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
-                      )}
-                    >
-                      {cat.label}
-                    </button>
-                  );
-                })}
-              </div>
+              <div className="mt-3 space-y-3 border-t border-border pt-3">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Phân loại địa điểm
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { key: "all", label: "Tất cả" },
+                        { key: "hotel", label: "Khách sạn" },
+                        { key: "food", label: "Quán ăn" },
+                        { key: "cafe", label: "Cà phê" },
+                        { key: "spot", label: "Tham quan" },
+                      ] as const
+                    ).map((cat) => {
+                      const active = selectedPlaceCategory === cat.key;
+                      return (
+                        <button
+                          key={cat.key}
+                          type="button"
+                          onClick={() => setSelectedPlaceCategory(cat.key)}
+                          className={cn(
+                            "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            active
+                              ? "border-primary bg-accent text-accent-foreground"
+                              : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
+                          )}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { key: "all", label: "Mọi trạng thái" },
-                    { key: "planned", label: "Dự phòng" },
-                    { key: "booked", label: "Đã đặt" },
-                    { key: "visited", label: "Đã ghé" },
-                  ] as const
-                ).map((st) => {
-                  const active = selectedPlaceStatus === st.key;
-                  return (
-                    <button
-                      key={st.key}
-                      type="button"
-                      onClick={() => setSelectedPlaceStatus(st.key)}
-                      className={cn(
-                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                        active
-                          ? "border-primary bg-accent text-accent-foreground"
-                          : "border-border bg-secondary/60 text-foreground hover:bg-secondary"
-                      )}
-                    >
-                      {st.label}
-                    </button>
-                  );
-                })}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Trạng thái địa điểm
+                  </p>
+                  <div className="grid grid-cols-4 gap-1 rounded-xl bg-secondary p-1">
+                    {(
+                      [
+                        { key: "all", label: "Tất cả" },
+                        { key: "planned", label: "Dự phòng" },
+                        { key: "booked", label: "Đã đặt" },
+                        { key: "visited", label: "Đã ghé" },
+                      ] as const
+                    ).map((st) => {
+                      const active = selectedPlaceStatus === st.key;
+                      return (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => setSelectedPlaceStatus(st.key)}
+                          className={cn(
+                            "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-1.5 py-1.5 text-center text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                            active
+                              ? "bg-background text-primary shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          <span className="truncate">{st.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -966,6 +985,12 @@ export default function HomePage() {
                     place,
                     activeTrip?.destination
                   );
+                  const isPaidPlace =
+                    place.status === "booked" || place.status === "visited";
+                  const placePayer = place.paidByMemberId
+                    ? memberMap.get(place.paidByMemberId)
+                    : currentMember;
+
                   return (
                     <article
                       key={place.id}
@@ -981,10 +1006,7 @@ export default function HomePage() {
                               className="size-3.5 shrink-0 text-primary"
                               aria-hidden="true"
                             />
-                            <span>
-                              {PLACE_CATEGORY_LABELS[place.category]}
-                              {place.area ? ` · ${place.area}` : ""}
-                            </span>
+                            <span>{PLACE_CATEGORY_LABELS[place.category]}</span>
                           </p>
                         </div>
 
@@ -992,7 +1014,15 @@ export default function HomePage() {
                           type="button"
                           onClick={() => {
                             const nextStatus = NEXT_PLACE_STATUS[place.status];
-                            updatePlace(place.id, { status: nextStatus });
+                            const nextIsPaid =
+                              nextStatus === "booked" ||
+                              nextStatus === "visited";
+                            updatePlace(place.id, {
+                              status: nextStatus,
+                              ...(nextIsPaid && !place.paidByMemberId
+                                ? { paidByMemberId: currentMember?.id ?? "" }
+                                : {}),
+                            });
                             toast.success(
                               `Đã chuyển "${place.name}" sang ${PLACE_STATUS_LABELS[nextStatus]}.`
                             );
@@ -1007,7 +1037,8 @@ export default function HomePage() {
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground tabular-nums">
                         {typeof place.estimatedCost === "number" ? (
                           <span className="font-semibold tabular-nums">
-                            Dự kiến: {formatVND(place.estimatedCost)}
+                            {isPaidPlace ? "Đã chi" : "Dự kiến"}:{" "}
+                            {formatVND(place.estimatedCost)}
                           </span>
                         ) : null}
                         {place.bookingCode ? (
@@ -1016,6 +1047,19 @@ export default function HomePage() {
                           </span>
                         ) : null}
                       </div>
+
+                      {isPaidPlace && placePayer ? (
+                        <p className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground tabular-nums">
+                          <UserCheck
+                            className="size-3 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="tabular-nums">
+                            Người chi: {placePayer.name}
+                            {placePayer.phone ? ` (${placePayer.phone})` : ""}
+                          </span>
+                        </p>
+                      ) : null}
 
                       {place.notes ? (
                         <p className="mt-1.5 text-xs text-muted-foreground">
@@ -1489,9 +1533,7 @@ export default function HomePage() {
         currentMemberId={currentMember?.id ?? ""}
         expenses={activeExpenses}
         onInviteMember={addMember}
-        onSelectCurrentMember={setCurrentMember}
         onRemoveMember={removeMember}
-        onOpenAuthSheet={() => setAuthSheetOpen(true)}
       />
 
       <NewTripSheet
@@ -1537,6 +1579,8 @@ export default function HomePage() {
         open={placeSheetOpen}
         onOpenChange={setPlaceSheetOpen}
         editingPlace={editingPlace}
+        members={activeMembers}
+        defaultPayerId={currentMember?.id ?? ""}
         onAdd={addPlace}
         onUpdate={updatePlace}
         onDelete={deletePlace}

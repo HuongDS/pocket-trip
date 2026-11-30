@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Phone, Trash2, UserCheck, UserPlus } from "lucide-react";
+import { Phone, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { Input } from "@/components/ui/input";
@@ -17,9 +17,7 @@ export interface GroupMembersSheetProps {
   currentMemberId: string;
   expenses: readonly ExpenseItem[];
   onInviteMember: (input: NewMemberInput) => void;
-  onSelectCurrentMember: (memberId: string) => void;
   onRemoveMember: (memberId: string) => void;
-  onOpenAuthSheet?: () => void;
 }
 
 function isValidVietnameseOrIntlPhone(raw: string): boolean {
@@ -34,9 +32,7 @@ export function GroupMembersSheet({
   currentMemberId,
   expenses,
   onInviteMember,
-  onSelectCurrentMember,
   onRemoveMember,
-  onOpenAuthSheet,
 }: GroupMembersSheetProps) {
   const [phone, setPhone] = React.useState("");
   const [isLookingUp, setIsLookingUp] = React.useState(false);
@@ -141,7 +137,7 @@ export function GroupMembersSheet({
               inputMode="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="Nhập SĐT đã tạo tài khoản (VD: 0938112233)"
+              placeholder="Nhập SĐT đã tạo tài khoản"
               className="touch-target min-h-[44px] bg-background text-foreground tabular-nums"
             />
             <p className="text-[11px] text-muted-foreground">
@@ -161,19 +157,6 @@ export function GroupMembersSheet({
                 : "Mời vào nhóm theo SĐT"}
             </span>
           </button>
-
-          {onOpenAuthSheet ? (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenAuthSheet();
-              }}
-              className="touch-target inline-flex min-h-[44px] min-w-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            >
-              <span>Chưa có tài khoản? Mở trang Đăng ký / Đăng nhập</span>
-            </button>
-          ) : null}
         </form>
 
         <div className="space-y-2">
@@ -181,9 +164,6 @@ export function GroupMembersSheet({
             <p className="text-xs font-semibold text-foreground">
               Thành viên trong nhóm ({members.length})
             </p>
-            <span className="text-[11px] text-muted-foreground">
-              Người tạo khoản chi
-            </span>
           </div>
 
           <div className="space-y-2">
@@ -195,83 +175,51 @@ export function GroupMembersSheet({
                 <div
                   key={member.id}
                   className={cn(
-                    "flex items-center justify-between gap-2 rounded-xl border p-3",
+                    "flex items-center justify-between gap-3 rounded-xl border p-3.5",
                     isMe
-                      ? "border-primary bg-accent text-accent-foreground"
+                      ? "border-primary/40 bg-accent/60 text-foreground"
                       : "border-border bg-card text-foreground"
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-semibold text-foreground">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
                         {member.name}
                       </span>
                       {isMe ? (
-                        <span className="shrink-0 rounded-md bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
-                          Người tạo (Tôi)
+                        <span className="shrink-0 rounded-md bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                          Bạn
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-                      <Phone
-                        className="size-3 shrink-0 text-primary"
-                        aria-hidden="true"
-                      />
-                      <span className="tabular-nums">{member.phone}</span>
-                    </p>
-                    <p className="mt-1 text-xs font-semibold text-foreground tabular-nums">
-                      Đã chi: {formatVND(memberSpent)}
-                    </p>
+
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
+                        <Phone
+                          className="size-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span className="tabular-nums">{member.phone}</span>
+                      </span>
+                      <span className="font-semibold text-foreground tabular-nums">
+                        Đã chi: {formatVND(memberSpent)}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  {members.length > 1 && !isMe ? (
                     <button
                       type="button"
                       onClick={() => {
-                        onSelectCurrentMember(member.id);
-                        toast.success(
-                          `Đã đặt "${member.name}" làm người tạo khoản chi mặc định.`
-                        );
+                        onRemoveMember(member.id);
+                        toast.success(`Đã xóa ${member.name} khỏi nhóm.`);
                       }}
-                      aria-label={
-                        isMe
-                          ? `Đang chọn ${member.name} là người tạo`
-                          : `Đặt ${member.name} làm người tạo`
-                      }
-                      className={cn(
-                        "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                        isMe
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border bg-secondary text-foreground hover:bg-muted"
-                      )}
+                      aria-label={`Xóa thành viên ${member.name}`}
+                      className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-border bg-secondary text-destructive transition-colors hover:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
-                      {isMe ? (
-                        <>
-                          <Check className="size-3.5" aria-hidden="true" />
-                          <span>Đang chọn</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="size-3.5" aria-hidden="true" />
-                          <span>Chọn tôi</span>
-                        </>
-                      )}
+                      <Trash2 className="size-4" aria-hidden="true" />
                     </button>
-
-                    {members.length > 1 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRemoveMember(member.id);
-                          toast.success(`Đã xóa ${member.name} khỏi nhóm.`);
-                        }}
-                        aria-label={`Xóa thành viên ${member.name}`}
-                        className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-destructive transition-colors hover:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                      >
-                        <Trash2 className="size-4" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
+                  ) : null}
                 </div>
               );
             })}

@@ -79,6 +79,7 @@ export interface NewPlaceInput {
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
+  paidByMemberId?: string;
   bookingCode?: string;
   notes?: string;
 }
@@ -90,6 +91,7 @@ export interface UpdatePlaceInput {
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
+  paidByMemberId?: string;
   bookingCode?: string;
   notes?: string;
 }
@@ -283,6 +285,7 @@ export function createPlaceRecord(
   const trimmedMapsUrl = input.mapsUrl?.trim();
   const trimmedBookingCode = input.bookingCode?.trim();
   const trimmedNotes = input.notes?.trim();
+  const trimmedPaidBy = input.paidByMemberId?.trim();
 
   return {
     id: input.id ?? defaults?.id ?? generateEntityId("place"),
@@ -295,9 +298,83 @@ export function createPlaceRecord(
     ...(input.estimatedCost !== undefined && input.estimatedCost >= 0
       ? { estimatedCost: sanitizeNonNegativeInteger(input.estimatedCost) }
       : {}),
+    ...(trimmedPaidBy ? { paidByMemberId: trimmedPaidBy } : {}),
     ...(trimmedBookingCode ? { bookingCode: trimmedBookingCode } : {}),
     ...(trimmedNotes ? { notes: trimmedNotes } : {}),
   };
+}
+
+function mapPlaceCategoryToExpenseCategory(
+  category: PlaceCategory
+): ExpenseCategory {
+  switch (category) {
+    case "hotel":
+      return "hotel";
+    case "food":
+    case "cafe":
+      return "food";
+    case "spot":
+      return "ticket";
+    default:
+      return "other";
+  }
+}
+
+function syncPlaceExpenseList(
+  expenses: readonly ExpenseItem[],
+  place: PlaceItem,
+  tripStartDate?: string
+): ExpenseItem[] {
+  const linkedExpenseId = `exp-place-${place.id}`;
+  const isPaidStatus = place.status === "booked" || place.status === "visited";
+  const cost =
+    typeof place.estimatedCost === "number" && place.estimatedCost > 0
+      ? sanitizeNonNegativeInteger(place.estimatedCost)
+      : 0;
+
+  if (!isPaidStatus || cost <= 0) {
+    return expenses.filter((e) => e.id !== linkedExpenseId);
+  }
+
+  const statusLabel = place.status === "booked" ? "Đã đặt" : "Đã ghé";
+  const noteText = `${statusLabel}: ${place.name}${
+    place.bookingCode ? ` (Mã: ${place.bookingCode})` : ""
+  }`;
+  const expenseCategory = mapPlaceCategoryToExpenseCategory(place.category);
+  const existing = expenses.find((e) => e.id === linkedExpenseId);
+
+  if (existing) {
+    return expenses.map((e) =>
+      e.id === linkedExpenseId
+        ? {
+            ...e,
+            amount: cost,
+            amountInBase: cost,
+            category: expenseCategory,
+            note: noteText,
+            ...(place.paidByMemberId
+              ? { paidByMemberId: place.paidByMemberId }
+              : {}),
+          }
+        : e
+    );
+  }
+
+  const newExpense: ExpenseItem = {
+    id: linkedExpenseId,
+    tripId: place.tripId,
+    amount: cost,
+    currency: "VND",
+    amountInBase: cost,
+    category: expenseCategory,
+    date: tripStartDate || new Date().toISOString().slice(0, 10),
+    dayNumber: 1,
+    note: noteText,
+    ...(place.paidByMemberId ? { paidByMemberId: place.paidByMemberId } : {}),
+    createdAt: new Date().toISOString(),
+  };
+
+  return [newExpense, ...expenses];
 }
 
 export function createExpenseRecord(
@@ -820,56 +897,90 @@ export function pocketTripReducer(
     }
 
     case "ADD_PLACE": {
+      const place = action.payload;
+      const trip = state.trips.find((t) => t.id === place.tripId);
+      const nextExpenses = syncPlaceExpenseList(
+        state.expenses,
+        place,
+        trip?.startDate
+      );
       return {
         ...state,
-        places: [...state.places, action.payload],
+        places: [...state.places, place],
+        expenses: nextExpenses,
       };
     }
 
     case "UPDATE_PLACE": {
       const { id, updates } = action.payload;
+      let updatedPlace: PlaceItem | null = null;
+      const nextPlaces = state.places.map((place) => {
+        if (place.id !== id) return place;
+        const merged: PlaceItem = {
+          ...place,
+          ...(updates.name !== undefined
+            ? { name: updates.name.trim() }
+            : {}),
+          ...(updates.category !== undefined
+            ? { category: updates.category }
+            : {}),
+          ...(updates.status !== undefined ? { status: updates.status } : {}),
+          ...(updates.area !== undefined
+            ? { area: updates.area.trim() || undefined }
+            : {}),
+          ...(updates.mapsUrl !== undefined
+            ? { mapsUrl: updates.mapsUrl.trim() || undefined }
+            : {}),
+          ...(updates.estimatedCost !== undefined
+            ? {
+                estimatedCost:
+                  updates.estimatedCost >= 0
+                    ? sanitizeNonNegativeInteger(updates.estimatedCost)
+                    : undefined,
+              }
+            : {}),
+          ...(updates.paidByMemberId !== undefined
+            ? {
+                paidByMemberId:
+                  updates.paidByMemberId.trim() || undefined,
+              }
+            : {}),
+          ...(updates.bookingCode !== undefined
+            ? { bookingCode: updates.bookingCode.trim() || undefined }
+            : {}),
+          ...(updates.notes !== undefined
+            ? { notes: updates.notes.trim() || undefined }
+            : {}),
+        };
+        updatedPlace = merged;
+        return merged;
+      });
+
+      if (!updatedPlace) {
+        return state;
+      }
+
+      const finalPlace = updatedPlace as PlaceItem;
+      const trip = state.trips.find((t) => t.id === finalPlace.tripId);
+      const nextExpenses = syncPlaceExpenseList(
+        state.expenses,
+        finalPlace,
+        trip?.startDate
+      );
+
       return {
         ...state,
-        places: state.places.map((place) => {
-          if (place.id !== id) return place;
-          return {
-            ...place,
-            ...(updates.name !== undefined
-              ? { name: updates.name.trim() }
-              : {}),
-            ...(updates.category !== undefined
-              ? { category: updates.category }
-              : {}),
-            ...(updates.status !== undefined ? { status: updates.status } : {}),
-            ...(updates.area !== undefined
-              ? { area: updates.area.trim() || undefined }
-              : {}),
-            ...(updates.mapsUrl !== undefined
-              ? { mapsUrl: updates.mapsUrl.trim() || undefined }
-              : {}),
-            ...(updates.estimatedCost !== undefined
-              ? {
-                  estimatedCost:
-                    updates.estimatedCost >= 0
-                      ? sanitizeNonNegativeInteger(updates.estimatedCost)
-                      : undefined,
-                }
-              : {}),
-            ...(updates.bookingCode !== undefined
-              ? { bookingCode: updates.bookingCode.trim() || undefined }
-              : {}),
-            ...(updates.notes !== undefined
-              ? { notes: updates.notes.trim() || undefined }
-              : {}),
-          };
-        }),
+        places: nextPlaces,
+        expenses: nextExpenses,
       };
     }
 
     case "DELETE_PLACE": {
+      const linkedExpenseId = `exp-place-${action.payload.id}`;
       return {
         ...state,
         places: state.places.filter((place) => place.id !== action.payload.id),
+        expenses: state.expenses.filter((exp) => exp.id !== linkedExpenseId),
       };
     }
 
