@@ -609,6 +609,9 @@ export function pocketTripReducer(
   switch (action.type) {
     case "HYDRATE": {
       if (action.payload.trips.length === 0) {
+        if (action.payload.activeTripId === "") {
+          return action.payload;
+        }
         return {
           ...action.payload,
           activeTripId: "",

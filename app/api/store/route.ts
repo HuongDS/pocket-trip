@@ -37,6 +37,13 @@ export async function PUT(request: Request) {
       body && typeof body === "object" && "data" in body
         ? (body as { data: unknown }).data
         : body;
+    const allowEmpty =
+      Boolean(
+        body &&
+          typeof body === "object" &&
+          "allowEmpty" in body &&
+          (body as { allowEmpty?: unknown }).allowEmpty === true
+      );
 
     const validated = validateStoreData(payload);
     if (!validated) {
@@ -49,7 +56,9 @@ export async function PUT(request: Request) {
       );
     }
 
-    const { updatedAt } = await saveStoreToDatabase(validated.data);
+    const { updatedAt } = await saveStoreToDatabase(validated.data, {
+      allowEmpty,
+    });
     return NextResponse.json({
       ok: true,
       updatedAt,

@@ -23,6 +23,14 @@ export function hashPassword(password: string): string {
     .digest("hex");
 }
 
+function encodePasswordSegment(rawPass: string): string {
+  try {
+    return encodeURIComponent(decodeURIComponent(rawPass));
+  } catch {
+    return encodeURIComponent(rawPass);
+  }
+}
+
 function resolveConnectionString(): string {
   const raw = process.env.DATABASE_URL?.trim();
   if (!raw) {
@@ -31,18 +39,26 @@ function resolveConnectionString(): string {
     );
   }
   const directMatch =
-    /^postgres(?:ql)?:\/\/postgres:([^@]+)@db\.([a-z0-9]+)\.supabase\.co:(\d+)\/(.+)$/i.exec(
+    /^postgres(?:ql)?:\/\/postgres:(.+)@db\.([a-z0-9]+)\.supabase\.co:(\d+)\/(.+)$/i.exec(
       raw
     );
   if (directMatch) {
     const [, pass, projectRef, , dbName] = directMatch;
-    return `postgresql://postgres.${projectRef}:${pass}@aws-0-ap-southeast-1.pooler.supabase.com:6543/${dbName}`;
+    const encodedPass = encodePasswordSegment(pass);
+    return `postgresql://postgres.${projectRef}:${encodedPass}@aws-0-ap-southeast-1.pooler.supabase.com:6543/${dbName}`;
   }
-  // Automatically switch session pooler port 5432 to transaction pooler port 6543 for Vercel serverless stability
-  return raw.replace(
-    /(@[a-z0-9.-]+\.pooler\.supabase\.com):5432\//i,
-    "$1:6543/"
-  );
+
+  const poolerMatch =
+    /^postgres(?:ql)?:\/\/([^:]+):(.+)@([a-z0-9.-]+\.pooler\.supabase\.com):(\d+)\/(.+)$/i.exec(
+      raw
+    );
+  if (poolerMatch) {
+    const [, user, pass, host, , dbName] = poolerMatch;
+    const encodedPass = encodePasswordSegment(pass);
+    return `postgresql://${user}:${encodedPass}@${host}:6543/${dbName}`;
+  }
+
+  return raw;
 }
 
 declare global {
@@ -335,7 +351,8 @@ export async function lookupUserByPhoneInDatabase(
 }
 
 export async function saveStoreToDatabase(
-  data: PocketTripStoreData
+  data: PocketTripStoreData,
+  options?: { allowEmpty?: boolean }
 ): Promise<{ updatedAt: string }> {
   await ensureDatabaseSchema();
   const pool = getDbPool();
@@ -344,6 +361,18 @@ export async function saveStoreToDatabase(
 
   try {
     await client.query("BEGIN");
+
+    // Safety guard: never wipe existing trips in DB with an empty trips array unless explicitly deleting the last trip
+    if (data.trips.length === 0 && !options?.allowEmpty) {
+      const existingCountRes = await client.query(
+        "SELECT COUNT(*) AS cnt FROM pockettrip_trips"
+      );
+      const existingCount = Number(existingCountRes.rows[0]?.cnt ?? 0);
+      if (existingCount > 0) {
+        await client.query("ROLLBACK");
+        return { updatedAt };
+      }
+    }
 
     await client.query("DELETE FROM pockettrip_trips");
     await client.query("DELETE FROM pockettrip_members");

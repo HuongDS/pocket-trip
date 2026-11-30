@@ -181,18 +181,98 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
-  const skipNextRemotePushRef = useRef<PocketTripStoreData | null>(null);
   const latestStoreRef = useRef<PocketTripStoreData>(providerState.store);
-  const isPushingRef = useRef(false);
+  const pendingPushCountRef = useRef(0);
+  const mutationVersionRef = useRef(0);
 
-  useEffect(() => {
-    latestStoreRef.current = providerState.store;
-  }, [providerState.store]);
+  const pushToDatabase = useCallback(
+    async (
+      storeData: PocketTripStoreData,
+      options?: { allowEmpty?: boolean }
+    ): Promise<boolean> => {
+      if (typeof window === "undefined") {
+        return false;
+      }
+      pendingPushCountRef.current += 1;
+      setIsSyncing(true);
+      try {
+        const response = await fetch("/api/store", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            data: storeData,
+            allowEmpty: Boolean(options?.allowEmpty),
+          }),
+        });
+        if (!response.ok) {
+          toast.error("Không thể lưu dữ liệu lên cơ sở dữ liệu.");
+          return false;
+        }
+        const json: unknown = await response.json();
+        if (
+          json &&
+          typeof json === "object" &&
+          "updatedAt" in json &&
+          typeof (json as { updatedAt: unknown }).updatedAt === "string"
+        ) {
+          setLastSyncedAt((json as { updatedAt: string }).updatedAt);
+        } else {
+          setLastSyncedAt(new Date().toISOString());
+        }
+        return true;
+      } catch {
+        toast.error("Lỗi kết nối khi đồng bộ dữ liệu lên máy chủ.");
+        return false;
+      } finally {
+        pendingPushCountRef.current = Math.max(
+          0,
+          pendingPushCountRef.current - 1
+        );
+        if (pendingPushCountRef.current === 0) {
+          setIsSyncing(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Explicit helper for ALL user-initiated mutations: updates local state + localStorage + pushes to Supabase DB
+  const commitUserActions = useCallback(
+    (
+      actions: readonly PocketTripAction[],
+      options?: { allowEmpty?: boolean; skipRemotePush?: boolean }
+    ) => {
+      let current = latestStoreRef.current;
+      let changed = false;
+      for (const action of actions) {
+        const next = pocketTripReducer(current, action);
+        if (next !== current) {
+          current = next;
+          changed = true;
+        }
+        dispatch(action);
+      }
+      if (!changed) {
+        return;
+      }
+      latestStoreRef.current = current;
+      mutationVersionRef.current += 1;
+      const saveResult = saveStore(current);
+      if (!saveResult.ok) {
+        toast.error("Không thể lưu dữ liệu vào bộ nhớ cục bộ.");
+      }
+      if (!options?.skipRemotePush) {
+        void pushToDatabase(current, { allowEmpty: options?.allowEmpty });
+      }
+    },
+    [pushToDatabase]
+  );
 
   const pullFromDatabase = useCallback(async (): Promise<boolean> => {
-    if (typeof window === "undefined" || isPushingRef.current) {
+    if (typeof window === "undefined" || pendingPushCountRef.current > 0) {
       return false;
     }
+    const versionAtStart = mutationVersionRef.current;
     try {
       setIsSyncing(true);
       const response = await fetch("/api/store", {
@@ -213,6 +293,14 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         return false;
       }
 
+      // Discard stale GET response if user performed any local mutation while GET was in-flight
+      if (
+        mutationVersionRef.current !== versionAtStart ||
+        pendingPushCountRef.current > 0
+      ) {
+        return false;
+      }
+
       const validated = validateStoreData((json as { data: unknown }).data);
       if (!validated) {
         return false;
@@ -220,6 +308,13 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
 
       const localStore = latestStoreRef.current;
       const remoteData = validated.data;
+
+      // If remote DB is empty but local browser already has trips (e.g., created before sync), push local up to DB!
+      if (remoteData.trips.length === 0 && localStore.trips.length > 0) {
+        await pushToDatabase(localStore);
+        return true;
+      }
+
       const keepLocalActiveTrip = remoteData.trips.some(
         (t) => t.id === localStore.activeTripId
       );
@@ -236,7 +331,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         currentMemberIdByTrip: mergedCurrentMemberMap,
       };
 
-      skipNextRemotePushRef.current = mergedStore;
+      latestStoreRef.current = mergedStore;
       saveStore(mergedStore);
       dispatch(hydrateStore(mergedStore));
       if (
@@ -251,50 +346,16 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     } catch {
       return false;
     } finally {
-      setIsSyncing(false);
-    }
-  }, []);
-
-  const pushToDatabase = useCallback(
-    async (storeData: PocketTripStoreData): Promise<void> => {
-      if (typeof window === "undefined") {
-        return;
-      }
-      try {
-        isPushingRef.current = true;
-        setIsSyncing(true);
-        const response = await fetch("/api/store", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: storeData }),
-        });
-        if (response.ok) {
-          const json: unknown = await response.json();
-          if (
-            json &&
-            typeof json === "object" &&
-            "updatedAt" in json &&
-            typeof (json as { updatedAt: unknown }).updatedAt === "string"
-          ) {
-            setLastSyncedAt((json as { updatedAt: string }).updatedAt);
-          } else {
-            setLastSyncedAt(new Date().toISOString());
-          }
-        }
-      } catch {
-        // Offline fallback: data is already saved in localStorage
-      } finally {
-        isPushingRef.current = false;
+      if (pendingPushCountRef.current === 0) {
         setIsSyncing(false);
       }
-    },
-    []
-  );
+    }
+  }, [pushToDatabase]);
 
-  // Initial local hydration + initial database pull
+  // Initial local hydration + initial database pull (NEVER pushes empty state on mount!)
   useEffect(() => {
     const loaded = loadOrInitStore(createEmptyStoreData);
-    skipNextRemotePushRef.current = loaded;
+    latestStoreRef.current = loaded;
     dispatch(hydrateStore(loaded));
 
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
@@ -319,7 +380,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         setAuthUser(storedUser);
       }
       void pullFromDatabase();
-    }, 20);
+    }, 10);
     return () => window.clearTimeout(timer);
   }, [pullFromDatabase]);
 
@@ -329,13 +390,18 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       return;
     }
     const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (
+        document.visibilityState === "visible" &&
+        pendingPushCountRef.current === 0
+      ) {
         void pullFromDatabase();
       }
     }, 6_000);
 
     const handleFocus = () => {
-      void pullFromDatabase();
+      if (pendingPushCountRef.current === 0) {
+        void pullFromDatabase();
+      }
     };
     window.addEventListener("focus", handleFocus);
 
@@ -344,23 +410,6 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", handleFocus);
     };
   }, [pullFromDatabase]);
-
-  // Persist local mutations to localStorage AND push to Supabase PostgreSQL
-  useEffect(() => {
-    if (!providerState.isHydrated) {
-      return;
-    }
-    if (skipNextRemotePushRef.current === providerState.store) {
-      skipNextRemotePushRef.current = null;
-      return;
-    }
-    skipNextRemotePushRef.current = null;
-    const result = saveStore(providerState.store);
-    if (!result.ok) {
-      toast.error("Không thể lưu dữ liệu vào bộ nhớ cục bộ.");
-    }
-    void pushToDatabase(providerState.store);
-  }, [providerState.store, providerState.isHydrated, pushToDatabase]);
 
   const activeTrip = useMemo(
     () =>
@@ -441,36 +490,49 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (!activeTripId) {
+      const currentActiveTripId =
+        latestStoreRef.current.activeTripId ||
+        latestStoreRef.current.trips[0]?.id ||
+        "";
+      if (!currentActiveTripId) {
+        void pullFromDatabase();
         return;
       }
 
       const normalizedAuthPhone = normalizePhone(user.phone);
       const currentTripMembers = getTripMembers(
         latestStoreRef.current,
-        activeTripId
+        currentActiveTripId
       );
       const existingMember = currentTripMembers.find(
         (m) => normalizePhone(m.phone) === normalizedAuthPhone
       );
 
       if (existingMember) {
+        const actions: PocketTripAction[] = [];
         if (existingMember.name !== user.name) {
-          dispatch(updateMemberAction(existingMember.id, { name: user.name }));
+          actions.push(
+            updateMemberAction(existingMember.id, { name: user.name })
+          );
         }
-        dispatch(setCurrentMemberAction(activeTripId, existingMember.id));
+        actions.push(
+          setCurrentMemberAction(currentActiveTripId, existingMember.id)
+        );
+        commitUserActions(actions);
       } else {
         const newMember = createMemberRecord({
-          tripId: activeTripId,
+          tripId: currentActiveTripId,
           name: user.name,
           phone: normalizedAuthPhone,
           isCurrentUser: true,
         });
-        dispatch(addMemberAction(newMember));
-        dispatch(setCurrentMemberAction(activeTripId, newMember.id));
+        commitUserActions([
+          addMemberAction(newMember),
+          setCurrentMemberAction(currentActiveTripId, newMember.id),
+        ]);
       }
     },
-    [activeTripId]
+    [commitUserActions, pullFromDatabase]
   );
 
   const logoutUser = useCallback(() => {
@@ -484,14 +546,19 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const setActiveTrip = useCallback((tripId: string) => {
-    dispatch(setActiveTripAction(tripId));
-  }, []);
+  const setActiveTrip = useCallback(
+    (tripId: string) => {
+      commitUserActions([setActiveTripAction(tripId)], {
+        skipRemotePush: true,
+      });
+    },
+    [commitUserActions]
+  );
 
   const addTrip = useCallback(
     (input: NewTripInput): Trip => {
       const trip = createTripRecord(input);
-      dispatch(addTripAction(trip));
+      const actions: PocketTripAction[] = [addTripAction(trip)];
       if (authUser) {
         const ownerMember = createMemberRecord({
           tripId: trip.id,
@@ -499,24 +566,28 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
           phone: normalizePhone(authUser.phone),
           isCurrentUser: true,
         });
-        dispatch(addMemberAction(ownerMember));
-        dispatch(setCurrentMemberAction(trip.id, ownerMember.id));
+        actions.push(addMemberAction(ownerMember));
+        actions.push(setCurrentMemberAction(trip.id, ownerMember.id));
       }
+      commitUserActions(actions);
       return trip;
     },
-    [authUser]
+    [authUser, commitUserActions]
   );
 
   const updateTrip = useCallback(
     (tripId: string, updates: UpdateTripInput) => {
-      dispatch(updateTripAction(tripId, updates));
+      commitUserActions([updateTripAction(tripId, updates)]);
     },
-    []
+    [commitUserActions]
   );
 
-  const deleteTrip = useCallback((tripId: string) => {
-    dispatch(deleteTripAction(tripId));
-  }, []);
+  const deleteTrip = useCallback(
+    (tripId: string) => {
+      commitUserActions([deleteTripAction(tripId)], { allowEmpty: true });
+    },
+    [commitUserActions]
+  );
 
   const addMember = useCallback(
     (input: NewMemberInput): TripMember => {
@@ -524,28 +595,31 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         ...input,
         tripId: input.tripId ?? activeTripId,
       });
-      dispatch(addMemberAction(member));
+      commitUserActions([addMemberAction(member)]);
       return member;
     },
-    [activeTripId]
+    [activeTripId, commitUserActions]
   );
 
   const updateMember = useCallback(
     (id: string, updates: UpdateMemberInput) => {
-      dispatch(updateMemberAction(id, updates));
+      commitUserActions([updateMemberAction(id, updates)]);
     },
-    []
+    [commitUserActions]
   );
 
-  const removeMember = useCallback((id: string) => {
-    dispatch(removeMemberAction(id));
-  }, []);
+  const removeMember = useCallback(
+    (id: string) => {
+      commitUserActions([removeMemberAction(id)]);
+    },
+    [commitUserActions]
+  );
 
   const setCurrentMember = useCallback(
     (memberId: string) => {
-      dispatch(setCurrentMemberAction(activeTripId, memberId));
+      commitUserActions([setCurrentMemberAction(activeTripId, memberId)]);
     },
-    [activeTripId]
+    [activeTripId, commitUserActions]
   );
 
   const addItineraryItem = useCallback(
@@ -554,32 +628,38 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         ...input,
         tripId: input.tripId ?? activeTripId,
       });
-      dispatch(addItineraryItemAction(item));
+      commitUserActions([addItineraryItemAction(item)]);
       return item;
     },
-    [activeTripId]
+    [activeTripId, commitUserActions]
   );
 
   const updateItineraryItem = useCallback(
     (id: string, updates: UpdateItineraryInput) => {
-      dispatch(updateItineraryItemAction(id, updates));
+      commitUserActions([updateItineraryItemAction(id, updates)]);
     },
-    []
+    [commitUserActions]
   );
 
-  const deleteItineraryItem = useCallback((id: string) => {
-    dispatch(deleteItineraryItemAction(id));
-  }, []);
+  const deleteItineraryItem = useCallback(
+    (id: string) => {
+      commitUserActions([deleteItineraryItemAction(id)]);
+    },
+    [commitUserActions]
+  );
 
-  const toggleItineraryDone = useCallback((id: string) => {
-    dispatch(toggleItineraryDoneAction(id));
-  }, []);
+  const toggleItineraryDone = useCallback(
+    (id: string) => {
+      commitUserActions([toggleItineraryDoneAction(id)]);
+    },
+    [commitUserActions]
+  );
 
   const moveItineraryItem = useCallback(
     (id: string, direction: "up" | "down") => {
-      dispatch(moveItineraryItemAction(id, direction));
+      commitUserActions([moveItineraryItemAction(id, direction)]);
     },
-    []
+    [commitUserActions]
   );
 
   const addPlace = useCallback(
@@ -588,19 +668,25 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         ...input,
         tripId: input.tripId ?? activeTripId,
       });
-      dispatch(addPlaceAction(place));
+      commitUserActions([addPlaceAction(place)]);
       return place;
     },
-    [activeTripId]
+    [activeTripId, commitUserActions]
   );
 
-  const updatePlace = useCallback((id: string, updates: UpdatePlaceInput) => {
-    dispatch(updatePlaceAction(id, updates));
-  }, []);
+  const updatePlace = useCallback(
+    (id: string, updates: UpdatePlaceInput) => {
+      commitUserActions([updatePlaceAction(id, updates)]);
+    },
+    [commitUserActions]
+  );
 
-  const deletePlace = useCallback((id: string) => {
-    dispatch(deletePlaceAction(id));
-  }, []);
+  const deletePlace = useCallback(
+    (id: string) => {
+      commitUserActions([deletePlaceAction(id)]);
+    },
+    [commitUserActions]
+  );
 
   const addExpense = useCallback(
     (input: NewExpenseInput): ExpenseItem => {
@@ -609,22 +695,25 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         tripId: input.tripId ?? activeTripId,
         paidByMemberId: input.paidByMemberId ?? currentMember?.id,
       });
-      dispatch(addExpenseAction(expense));
+      commitUserActions([addExpenseAction(expense)]);
       return expense;
     },
-    [activeTripId, currentMember?.id]
+    [activeTripId, currentMember?.id, commitUserActions]
   );
 
   const updateExpense = useCallback(
     (id: string, updates: UpdateExpenseInput) => {
-      dispatch(updateExpenseAction(id, updates));
+      commitUserActions([updateExpenseAction(id, updates)]);
     },
-    []
+    [commitUserActions]
   );
 
-  const deleteExpense = useCallback((id: string) => {
-    dispatch(deleteExpenseAction(id));
-  }, []);
+  const deleteExpense = useCallback(
+    (id: string) => {
+      commitUserActions([deleteExpenseAction(id)]);
+    },
+    [commitUserActions]
+  );
 
   const importStoreData = useCallback(
     (rawJson: string): { ok: boolean; message: string } => {
@@ -638,7 +727,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
               "Định dạng file JSON không hợp lệ hoặc thiếu dữ liệu bắt buộc.",
           };
         }
-        dispatch(hydrateStore(validated.data));
+        commitUserActions([hydrateStore(validated.data)]);
         return {
           ok: true,
           message: `Đã khôi phục ${validated.data.trips.length} chuyến đi từ file sao lưu.`,
@@ -651,14 +740,14 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
         };
       }
     },
-    []
+    [commitUserActions]
   );
 
   const resetToSeed = useCallback((): PocketTripStoreData => {
     const empty = createEmptyStoreData();
-    dispatch(resetSeedAction(empty));
+    commitUserActions([resetSeedAction(empty)], { allowEmpty: true });
     return empty;
-  }, []);
+  }, [commitUserActions]);
 
   const value = useMemo<PocketTripContextValue>(
     () => ({
