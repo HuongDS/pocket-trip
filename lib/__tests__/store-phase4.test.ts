@@ -201,11 +201,19 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       name: "Quán Nướng Ngói Cu Đức",
       category: "food",
       status: "planned",
+      dayNumber: 2,
       estimatedCost: 350_000,
     });
 
     state = pocketTripReducer(state, addPlaceAction(place));
     expect(state.places.some((p) => p.id === place.id)).toBe(true);
+    // Day 2 place automatically appears in itinerary Day 2
+    const syncedItin = state.itineraryItems.find(
+      (i) => i.id === `itin-place-${place.id}`
+    );
+    expect(syncedItin).toBeDefined();
+    expect(syncedItin?.dayNumber).toBe(2);
+    expect(syncedItin?.placeId).toBe(place.id);
     // Planned place does not create an expense yet
     expect(state.expenses.some((e) => e.id === `exp-place-${place.id}`)).toBe(
       false
@@ -216,19 +224,26 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       state,
       updatePlaceAction(place.id, {
         status: "booked",
+        dayNumber: 3,
         paidByMemberId: "mem-1",
         bookingCode: "CD-99",
       })
     );
     const updatedPlace = state.places.find((p) => p.id === place.id)!;
     expect(updatedPlace.status).toBe("booked");
+    expect(updatedPlace.dayNumber).toBe(3);
     expect(updatedPlace.paidByMemberId).toBe("mem-1");
+    expect(
+      state.itineraryItems.find((i) => i.id === `itin-place-${place.id}`)
+        ?.dayNumber
+    ).toBe(3);
 
     const syncedExpense = state.expenses.find(
       (e) => e.id === `exp-place-${place.id}`
     );
     expect(syncedExpense).toBeDefined();
     expect(syncedExpense?.amountInBase).toBe(350_000);
+    expect(syncedExpense?.dayNumber).toBe(3);
     expect(syncedExpense?.paidByMemberId).toBe("mem-1");
     expect(syncedExpense?.category).toBe("food");
 
@@ -240,12 +255,15 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
       "Quán Nướng Ngói Cu Đức"
     );
 
-    // Deleting the place also removes its synced expense
+    // Deleting the place also removes its synced expense & itinerary item
     state = pocketTripReducer(state, deletePlaceAction(place.id));
     expect(state.places.some((p) => p.id === place.id)).toBe(false);
     expect(state.expenses.some((e) => e.id === `exp-place-${place.id}`)).toBe(
       false
     );
+    expect(
+      state.itineraryItems.some((i) => i.id === `itin-place-${place.id}`)
+    ).toBe(false);
   });
 
   it("updates and deletes expenses and generates trip days and CSV/JSON exports with payer info", () => {

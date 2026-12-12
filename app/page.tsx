@@ -1077,13 +1077,24 @@ export default function HomePage() {
                           <h2 className="text-sm font-semibold text-foreground">
                             {place.name}
                           </h2>
-                          <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <MapPin
-                              className="size-3.5 shrink-0 text-primary"
-                              aria-hidden="true"
-                            />
-                            <span>{PLACE_CATEGORY_LABELS[place.category]}</span>
-                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin
+                                className="size-3.5 shrink-0 text-primary"
+                                aria-hidden="true"
+                              />
+                              <span>{PLACE_CATEGORY_LABELS[place.category]}</span>
+                            </span>
+                            {place.dayNumber ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 text-[11px] font-semibold text-accent-foreground tabular-nums">
+                                <CalendarDays
+                                  className="size-3 shrink-0 text-primary"
+                                  aria-hidden="true"
+                                />
+                                <span>Ngày {place.dayNumber}</span>
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
 
                         <button
@@ -1662,6 +1673,7 @@ export default function HomePage() {
         open={placeSheetOpen}
         onOpenChange={setPlaceSheetOpen}
         editingPlace={editingPlace}
+        tripDays={tripDays}
         members={activeMembers}
         defaultPayerId={currentMember?.id ?? ""}
         onAdd={addPlace}

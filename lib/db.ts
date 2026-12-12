@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
 import { createEmptyStoreData } from "@/lib/seed";
-import { generateEntityId, normalizePhone } from "@/lib/store";
+import {
+  generateEntityId,
+  normalizePhone,
+  resolveDateForTripDay,
+  type UpdatePlaceInput,
+} from "@/lib/store";
 import type {
   AuthUser,
   ExpenseCategory,
@@ -155,6 +160,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
           name TEXT NOT NULL,
           category TEXT NOT NULL,
           status TEXT NOT NULL,
+          day_number INTEGER,
           area TEXT,
           maps_url TEXT,
           estimated_cost BIGINT,
@@ -163,6 +169,9 @@ export async function ensureDatabaseSchema(): Promise<void> {
           notes TEXT,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
+
+        ALTER TABLE pockettrip_places
+          ADD COLUMN IF NOT EXISTS day_number INTEGER;
 
         ALTER TABLE pockettrip_places
           ADD COLUMN IF NOT EXISTS paid_by_member_id TEXT;
@@ -525,6 +534,9 @@ export async function loadUserStoreFromDatabase(user: AuthUser): Promise<{
     name: String(row.name),
     category: String(row.category) as PlaceCategory,
     status: String(row.status) as PlaceStatus,
+    ...(row.day_number !== null && row.day_number !== undefined
+      ? { dayNumber: Number(row.day_number) }
+      : {}),
     ...(row.area ? { area: String(row.area) } : {}),
     ...(row.maps_url ? { mapsUrl: String(row.maps_url) } : {}),
     ...(row.estimated_cost !== null && row.estimated_cost !== undefined
@@ -645,6 +657,65 @@ function mapPlaceCategoryToExpenseCategory(
   }
 }
 
+async function syncPlaceLinkedItineraryInDb(
+  client: PoolClient,
+  place: {
+    id: string;
+    tripId: string;
+    name: string;
+    status: PlaceStatus;
+    dayNumber?: number | null;
+    notes?: string | null;
+  },
+  tripStartDate: string
+): Promise<void> {
+  const linkedItinId = `itin-place-${place.id}`;
+  const validDay =
+    typeof place.dayNumber === "number" &&
+    Number.isFinite(place.dayNumber) &&
+    place.dayNumber >= 1
+      ? Math.round(place.dayNumber)
+      : null;
+
+  if (!validDay) {
+    await client.query(`DELETE FROM pockettrip_itinerary_items WHERE id = $1`, [
+      linkedItinId,
+    ]);
+    return;
+  }
+
+  const targetDate = resolveDateForTripDay(tripStartDate, validDay);
+  const maxOrderRes = await client.query(
+    `SELECT COALESCE(MAX(item_order), 0) + 1 AS next_order
+     FROM pockettrip_itinerary_items
+     WHERE trip_id = $1 AND day_number = $2`,
+    [place.tripId, validDay]
+  );
+  const nextOrder = Number(maxOrderRes.rows[0]?.next_order ?? 1);
+
+  await client.query(
+    `INSERT INTO pockettrip_itinerary_items
+      (id, trip_id, day_number, date, start_time, title, place_id, notes, is_done, item_order)
+     VALUES ($1, $2, $3, $4, '09:00', $5, $6, $7, $8, $9)
+     ON CONFLICT (id) DO UPDATE SET
+       day_number = EXCLUDED.day_number,
+       date = EXCLUDED.date,
+       title = EXCLUDED.title,
+       notes = COALESCE(EXCLUDED.notes, pockettrip_itinerary_items.notes)`,
+    [
+      linkedItinId,
+      place.tripId,
+      validDay,
+      targetDate,
+      place.name,
+      place.id,
+      place.notes ?? null,
+      place.status === "visited",
+      nextOrder,
+    ]
+  );
+}
+
 async function syncPlaceLinkedExpenseInDb(
   client: PoolClient,
   place: {
@@ -653,6 +724,7 @@ async function syncPlaceLinkedExpenseInDb(
     name: string;
     category: PlaceCategory;
     status: PlaceStatus;
+    dayNumber?: number | null;
     estimatedCost?: number;
     paidByMemberId?: string;
     bookingCode?: string;
@@ -679,16 +751,23 @@ async function syncPlaceLinkedExpenseInDb(
     place.bookingCode ? ` (Mã: ${place.bookingCode})` : ""
   }`;
   const expenseCategory = mapPlaceCategoryToExpenseCategory(place.category);
+  const targetDay =
+    typeof place.dayNumber === "number" && place.dayNumber >= 1
+      ? Math.round(place.dayNumber)
+      : 1;
+  const targetDate = resolveDateForTripDay(tripStartDate, targetDay);
   const nowIso = new Date().toISOString();
 
   await client.query(
     `INSERT INTO pockettrip_expenses
       (id, trip_id, amount, currency, amount_in_base, category, date, day_number, note, paid_by_member_id, created_by_user_id, created_at, sort_index)
-     VALUES ($1, $2, $3, 'VND', $3, $4, $5, 1, $6, $7, $8, $9, 0)
+     VALUES ($1, $2, $3, 'VND', $3, $4, $5, $6, $7, $8, $9, $10, 0)
      ON CONFLICT (id) DO UPDATE SET
        amount = EXCLUDED.amount,
        amount_in_base = EXCLUDED.amount_in_base,
        category = EXCLUDED.category,
+       date = EXCLUDED.date,
+       day_number = EXCLUDED.day_number,
        note = EXCLUDED.note,
        paid_by_member_id = COALESCE(EXCLUDED.paid_by_member_id, pockettrip_expenses.paid_by_member_id)`,
     [
@@ -696,7 +775,8 @@ async function syncPlaceLinkedExpenseInDb(
       place.tripId,
       cost,
       expenseCategory,
-      tripStartDate || nowIso.slice(0, 10),
+      targetDate,
+      targetDay,
       noteText,
       place.paidByMemberId ?? null,
       actorUserId,
@@ -774,7 +854,7 @@ export type AuthorizedMutationPayload =
       type: "UPDATE_PLACE";
       tripId: string;
       id: string;
-      updates: Partial<PlaceItem>;
+      updates: UpdatePlaceInput;
     }
   | {
       type: "DELETE_PLACE";
@@ -1224,17 +1304,22 @@ export async function executeAuthorizedMutation(
           [p.tripId]
         );
         const nextSort = Number(maxSortRes.rows[0]?.next_sort ?? 0);
+        const validDay =
+          typeof p.dayNumber === "number" && p.dayNumber >= 1
+            ? Math.round(p.dayNumber)
+            : null;
 
         await client.query(
           `INSERT INTO pockettrip_places
-            (id, trip_id, name, category, status, area, maps_url, estimated_cost, paid_by_member_id, booking_code, notes, sort_index)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            (id, trip_id, name, category, status, day_number, area, maps_url, estimated_cost, paid_by_member_id, booking_code, notes, sort_index)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
           [
             p.id,
             p.tripId,
             p.name.trim(),
             p.category,
             p.status,
+            validDay,
             p.area ?? null,
             p.mapsUrl ?? null,
             p.estimatedCost !== undefined ? Math.round(p.estimatedCost) : null,
@@ -1245,6 +1330,7 @@ export async function executeAuthorizedMutation(
           ]
         );
 
+        await syncPlaceLinkedItineraryInDb(client, p, access.tripStartDate);
         await syncPlaceLinkedExpenseInDb(
           client,
           p,
@@ -1278,6 +1364,14 @@ export async function executeAuthorizedMutation(
         const nextName = u.name !== undefined ? u.name.trim() : String(cur.name);
         const nextCategory = (u.category ?? cur.category) as PlaceCategory;
         const nextStatus = (u.status ?? cur.status) as PlaceStatus;
+        const nextDayNumber =
+          u.dayNumber === null
+            ? null
+            : u.dayNumber !== undefined && u.dayNumber >= 1
+              ? Math.round(u.dayNumber)
+              : cur.day_number !== null && cur.day_number !== undefined
+                ? Number(cur.day_number)
+                : null;
         const nextArea =
           u.area !== undefined ? u.area.trim() || null : cur.area;
         const nextMapsUrl =
@@ -1303,12 +1397,13 @@ export async function executeAuthorizedMutation(
 
         await client.query(
           `UPDATE pockettrip_places
-           SET name = $1, category = $2, status = $3, area = $4, maps_url = $5, estimated_cost = $6, paid_by_member_id = $7, booking_code = $8, notes = $9
-           WHERE id = $10 AND trip_id = $11`,
+           SET name = $1, category = $2, status = $3, day_number = $4, area = $5, maps_url = $6, estimated_cost = $7, paid_by_member_id = $8, booking_code = $9, notes = $10
+           WHERE id = $11 AND trip_id = $12`,
           [
             nextName,
             nextCategory,
             nextStatus,
+            nextDayNumber,
             nextArea,
             nextMapsUrl,
             nextEstimatedCost,
@@ -1320,6 +1415,19 @@ export async function executeAuthorizedMutation(
           ]
         );
 
+        await syncPlaceLinkedItineraryInDb(
+          client,
+          {
+            id: payload.id,
+            tripId: payload.tripId,
+            name: nextName,
+            status: nextStatus,
+            dayNumber: nextDayNumber,
+            notes: nextNotes,
+          },
+          access.tripStartDate
+        );
+
         await syncPlaceLinkedExpenseInDb(
           client,
           {
@@ -1328,6 +1436,7 @@ export async function executeAuthorizedMutation(
             name: nextName,
             category: nextCategory,
             status: nextStatus,
+            dayNumber: nextDayNumber,
             estimatedCost: nextEstimatedCost ?? undefined,
             paidByMemberId: nextPaidBy ?? undefined,
             bookingCode: nextBookingCode ?? undefined,
@@ -1351,6 +1460,10 @@ export async function executeAuthorizedMutation(
         await client.query(
           `DELETE FROM pockettrip_places WHERE id = $1 AND trip_id = $2`,
           [payload.id, payload.tripId]
+        );
+        await client.query(
+          `DELETE FROM pockettrip_itinerary_items WHERE id = $1 AND trip_id = $2`,
+          [`itin-place-${payload.id}`, payload.tripId]
         );
         await client.query(
           `DELETE FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,

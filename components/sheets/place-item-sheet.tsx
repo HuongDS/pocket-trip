@@ -1,11 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { Trash2 } from "lucide-react";
+import { CalendarDays, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { Input } from "@/components/ui/input";
-import type { NewPlaceInput, UpdatePlaceInput } from "@/lib/store";
+import { formatDateVN } from "@/lib/format";
+import type {
+  NewPlaceInput,
+  TripDayOption,
+  UpdatePlaceInput,
+} from "@/lib/store";
 import { cn } from "@/lib/utils";
 import type {
   PlaceCategory,
@@ -18,6 +23,7 @@ export interface PlaceItemSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingPlace?: PlaceItem | null;
+  tripDays?: readonly TripDayOption[];
   members?: readonly TripMember[];
   defaultPayerId?: string;
   onAdd: (input: NewPlaceInput) => void;
@@ -48,6 +54,7 @@ function parseOptionalCost(raw: string): number | undefined {
 function PlaceItemForm({
   onOpenChange,
   editingPlace,
+  tripDays = [],
   members = [],
   defaultPayerId = "",
   onAdd,
@@ -68,6 +75,9 @@ function PlaceItemForm({
   );
   const [status, setStatus] = React.useState<PlaceStatus>(
     editingPlace?.status ?? "planned"
+  );
+  const [dayNumber, setDayNumber] = React.useState<number | null>(
+    editingPlace?.dayNumber ?? null
   );
   const [estimatedCost, setEstimatedCost] = React.useState(
     editingPlace?.estimatedCost !== undefined
@@ -102,6 +112,7 @@ function PlaceItemForm({
         name: trimmedName,
         category,
         status,
+        dayNumber,
         estimatedCost: cost ?? -1,
         paidByMemberId: resolvedPayerId ?? "",
         bookingCode: bookingCode.trim(),
@@ -109,15 +120,18 @@ function PlaceItemForm({
         notes: notes.trim(),
       });
       toast.success(
-        isPaidStatus && cost && cost > 0
-          ? "Đã cập nhật địa điểm và đồng bộ sang Sổ chi tiêu."
-          : "Đã cập nhật thông tin địa điểm."
+        dayNumber
+          ? `Đã cập nhật địa điểm và đồng bộ vào Lịch trình Ngày ${dayNumber}.`
+          : isPaidStatus && cost && cost > 0
+            ? "Đã cập nhật địa điểm và đồng bộ sang Sổ chi tiêu."
+            : "Đã cập nhật thông tin địa điểm."
       );
     } else {
       onAdd({
         name: trimmedName,
         category,
         status,
+        ...(dayNumber !== null ? { dayNumber } : {}),
         estimatedCost: cost,
         paidByMemberId: resolvedPayerId,
         bookingCode: bookingCode.trim() || undefined,
@@ -125,9 +139,11 @@ function PlaceItemForm({
         notes: notes.trim() || undefined,
       });
       toast.success(
-        isPaidStatus && cost && cost > 0
-          ? "Đã lưu địa điểm và tự động ghi vào Sổ chi tiêu."
-          : "Đã lưu địa điểm mới."
+        dayNumber
+          ? `Đã lưu địa điểm và thêm vào Lịch trình Ngày ${dayNumber}.`
+          : isPaidStatus && cost && cost > 0
+            ? "Đã lưu địa điểm và tự động ghi vào Sổ chi tiêu."
+            : "Đã lưu địa điểm mới."
       );
     }
     onOpenChange(false);
@@ -174,6 +190,61 @@ function PlaceItemForm({
             );
           })}
         </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <CalendarDays
+            className="size-3.5 shrink-0 text-primary"
+            aria-hidden="true"
+          />
+          <span>Ngày đi trong lịch trình</span>
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDayNumber(null)}
+            className={cn(
+              "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              dayNumber === null
+                ? "border-primary bg-accent text-accent-foreground"
+                : "border-border bg-card text-foreground hover:bg-secondary"
+            )}
+          >
+            Chưa xếp ngày
+          </button>
+          {tripDays.map((day) => {
+            const active = dayNumber === day.dayNumber;
+            const shortDate = formatDateVN(day.date);
+            const dateSuffix =
+              shortDate !== "--/--/----" ? ` (${shortDate.slice(0, 5)})` : "";
+            return (
+              <button
+                key={day.dayNumber}
+                type="button"
+                onClick={() => setDayNumber(day.dayNumber)}
+                className={cn(
+                  "touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                  active
+                    ? "border-primary bg-accent text-accent-foreground"
+                    : "border-border bg-card text-foreground hover:bg-secondary"
+                )}
+              >
+                Ngày {day.dayNumber}
+                {dateSuffix}
+              </button>
+            );
+          })}
+        </div>
+        {dayNumber !== null ? (
+          <p className="text-[11px] text-muted-foreground">
+            Địa điểm sẽ tự động hiển thị trong tab{" "}
+            <strong className="text-foreground">
+              Lịch trình · Ngày {dayNumber}
+            </strong>
+            .
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-1.5">
@@ -340,6 +411,7 @@ export function PlaceItemSheet({
   open,
   onOpenChange,
   editingPlace = null,
+  tripDays = [],
   members = [],
   defaultPayerId = "",
   onAdd,
@@ -351,12 +423,13 @@ export function PlaceItemSheet({
       open={open}
       onOpenChange={onOpenChange}
       title={editingPlace ? "Chỉnh sửa địa điểm" : "Thêm địa điểm mới"}
-      description="Lưu khách sạn, quán ăn, cà phê & điểm tham quan kèm chỉ đường"
+      description="Lưu khách sạn, quán ăn, cà phê & điểm tham quan kèm ngày đi và chỉ đường"
     >
       <PlaceItemForm
         key={`${open ? "open" : "closed"}-${editingPlace?.id ?? "new"}-${defaultPayerId}`}
         onOpenChange={onOpenChange}
         editingPlace={editingPlace}
+        tripDays={tripDays}
         members={members}
         defaultPayerId={defaultPayerId}
         onAdd={onAdd}

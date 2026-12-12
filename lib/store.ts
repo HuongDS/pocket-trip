@@ -81,6 +81,7 @@ export interface NewPlaceInput {
   name: string;
   category: PlaceCategory;
   status?: PlaceStatus;
+  dayNumber?: number;
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
@@ -93,6 +94,7 @@ export interface UpdatePlaceInput {
   name?: string;
   category?: PlaceCategory;
   status?: PlaceStatus;
+  dayNumber?: number | null;
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
@@ -333,6 +335,12 @@ export function createPlaceRecord(
   const trimmedBookingCode = input.bookingCode?.trim();
   const trimmedNotes = input.notes?.trim();
   const trimmedPaidBy = input.paidByMemberId?.trim();
+  const validDayNumber =
+    typeof input.dayNumber === "number" &&
+    Number.isFinite(input.dayNumber) &&
+    input.dayNumber >= 1
+      ? Math.round(input.dayNumber)
+      : undefined;
 
   return {
     id: input.id ?? defaults?.id ?? generateEntityId("place"),
@@ -340,6 +348,7 @@ export function createPlaceRecord(
     name: input.name.trim(),
     category: input.category,
     status: input.status ?? "planned",
+    ...(validDayNumber !== undefined ? { dayNumber: validDayNumber } : {}),
     ...(trimmedArea ? { area: trimmedArea } : {}),
     ...(trimmedMapsUrl ? { mapsUrl: trimmedMapsUrl } : {}),
     ...(input.estimatedCost !== undefined && input.estimatedCost >= 0
@@ -349,6 +358,28 @@ export function createPlaceRecord(
     ...(trimmedBookingCode ? { bookingCode: trimmedBookingCode } : {}),
     ...(trimmedNotes ? { notes: trimmedNotes } : {}),
   };
+}
+
+export function resolveDateForTripDay(
+  tripStartDate: string | undefined,
+  dayNumber: number | undefined
+): string {
+  const safeDay =
+    typeof dayNumber === "number" && Number.isFinite(dayNumber) && dayNumber >= 1
+      ? Math.round(dayNumber)
+      : 1;
+  if (tripStartDate) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(tripStartDate.trim());
+    if (m) {
+      const baseUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      const d = new Date(baseUtc + (safeDay - 1) * 86_400_000);
+      const yyyy = d.getUTCFullYear();
+      const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(d.getUTCDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+  }
+  return new Date().toISOString().slice(0, 10);
 }
 
 function mapPlaceCategoryToExpenseCategory(
@@ -365,6 +396,61 @@ function mapPlaceCategoryToExpenseCategory(
     default:
       return "other";
   }
+}
+
+function syncPlaceItineraryList(
+  itineraryItems: readonly ItineraryItem[],
+  place: PlaceItem,
+  tripStartDate?: string
+): ItineraryItem[] {
+  const linkedItinId = `itin-place-${place.id}`;
+  const validDay =
+    typeof place.dayNumber === "number" &&
+    Number.isFinite(place.dayNumber) &&
+    place.dayNumber >= 1
+      ? Math.round(place.dayNumber)
+      : null;
+
+  if (!validDay) {
+    return itineraryItems.filter((item) => item.id !== linkedItinId);
+  }
+
+  const targetDate = resolveDateForTripDay(tripStartDate, validDay);
+  const existing = itineraryItems.find((item) => item.id === linkedItinId);
+
+  if (existing) {
+    return itineraryItems.map((item) =>
+      item.id === linkedItinId
+        ? {
+            ...item,
+            dayNumber: validDay,
+            date: targetDate,
+            title: place.name,
+            placeId: place.id,
+            ...(place.notes ? { notes: place.notes } : {}),
+          }
+        : item
+    );
+  }
+
+  const sameDayCount = itineraryItems.filter(
+    (item) => item.tripId === place.tripId && item.dayNumber === validDay
+  ).length;
+
+  const newItin: ItineraryItem = {
+    id: linkedItinId,
+    tripId: place.tripId,
+    dayNumber: validDay,
+    date: targetDate,
+    startTime: "09:00",
+    title: place.name,
+    placeId: place.id,
+    ...(place.notes ? { notes: place.notes } : {}),
+    isDone: place.status === "visited",
+    order: sameDayCount + 1,
+  };
+
+  return [...itineraryItems, newItin];
 }
 
 function syncPlaceExpenseList(
@@ -388,6 +474,11 @@ function syncPlaceExpenseList(
     place.bookingCode ? ` (Mã: ${place.bookingCode})` : ""
   }`;
   const expenseCategory = mapPlaceCategoryToExpenseCategory(place.category);
+  const targetDay =
+    typeof place.dayNumber === "number" && place.dayNumber >= 1
+      ? Math.round(place.dayNumber)
+      : 1;
+  const targetDate = resolveDateForTripDay(tripStartDate, targetDay);
   const existing = expenses.find((e) => e.id === linkedExpenseId);
 
   if (existing) {
@@ -398,6 +489,8 @@ function syncPlaceExpenseList(
             amount: cost,
             amountInBase: cost,
             category: expenseCategory,
+            date: targetDate,
+            dayNumber: targetDay,
             note: noteText,
             ...(place.paidByMemberId
               ? { paidByMemberId: place.paidByMemberId }
@@ -414,8 +507,8 @@ function syncPlaceExpenseList(
     currency: "VND",
     amountInBase: cost,
     category: expenseCategory,
-    date: tripStartDate || new Date().toISOString().slice(0, 10),
-    dayNumber: 1,
+    date: targetDate,
+    dayNumber: targetDay,
     note: noteText,
     ...(place.paidByMemberId ? { paidByMemberId: place.paidByMemberId } : {}),
     createdAt: new Date().toISOString(),
@@ -956,10 +1049,16 @@ export function pocketTripReducer(
         place,
         trip?.startDate
       );
+      const nextItinerary = syncPlaceItineraryList(
+        state.itineraryItems,
+        place,
+        trip?.startDate
+      );
       return {
         ...state,
         places: [...state.places, place],
         expenses: nextExpenses,
+        itineraryItems: nextItinerary,
       };
     }
 
@@ -968,6 +1067,12 @@ export function pocketTripReducer(
       let updatedPlace: PlaceItem | null = null;
       const nextPlaces = state.places.map((place) => {
         if (place.id !== id) return place;
+        const nextDayNumber =
+          updates.dayNumber === null
+            ? undefined
+            : updates.dayNumber !== undefined && updates.dayNumber >= 1
+              ? Math.round(updates.dayNumber)
+              : place.dayNumber;
         const merged: PlaceItem = {
           ...place,
           ...(updates.name !== undefined
@@ -977,6 +1082,7 @@ export function pocketTripReducer(
             ? { category: updates.category }
             : {}),
           ...(updates.status !== undefined ? { status: updates.status } : {}),
+          dayNumber: nextDayNumber,
           ...(updates.area !== undefined
             ? { area: updates.area.trim() || undefined }
             : {}),
@@ -1019,20 +1125,30 @@ export function pocketTripReducer(
         finalPlace,
         trip?.startDate
       );
+      const nextItinerary = syncPlaceItineraryList(
+        state.itineraryItems,
+        finalPlace,
+        trip?.startDate
+      );
 
       return {
         ...state,
         places: nextPlaces,
         expenses: nextExpenses,
+        itineraryItems: nextItinerary,
       };
     }
 
     case "DELETE_PLACE": {
       const linkedExpenseId = `exp-place-${action.payload.id}`;
+      const linkedItinId = `itin-place-${action.payload.id}`;
       return {
         ...state,
         places: state.places.filter((place) => place.id !== action.payload.id),
         expenses: state.expenses.filter((exp) => exp.id !== linkedExpenseId),
+        itineraryItems: state.itineraryItems.filter(
+          (item) => item.id !== linkedItinId
+        ),
       };
     }
 

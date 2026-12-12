@@ -63,6 +63,7 @@ export interface PlaceItem {
   name: string;
   category: PlaceCategory;
   status: PlaceStatus;
+  dayNumber?: number;
   area?: string;
   mapsUrl?: string;
   estimatedCost?: number;
