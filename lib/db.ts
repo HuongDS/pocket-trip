@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Pool, type PoolConfig } from "pg";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
 import { createEmptyStoreData } from "@/lib/seed";
 import { generateEntityId, normalizePhone } from "@/lib/store";
 import type {
@@ -13,6 +13,7 @@ import type {
   PocketTripStoreData,
   Trip,
   TripMember,
+  TripMemberRole,
 } from "@/types/pockettrip";
 
 const PASSWORD_SALT = "pockettrip-dalat-2026-salt";
@@ -109,19 +110,31 @@ export async function ensureDatabaseSchema(): Promise<void> {
           local_currency TEXT NOT NULL DEFAULT 'VND',
           exchange_rate DOUBLE PRECISION NOT NULL DEFAULT 1,
           total_budget BIGINT NOT NULL DEFAULT 0,
+          owner_user_id TEXT,
           created_at TEXT NOT NULL,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
 
+        ALTER TABLE pockettrip_trips
+          ADD COLUMN IF NOT EXISTS owner_user_id TEXT;
+
         CREATE TABLE IF NOT EXISTS pockettrip_members (
           id TEXT PRIMARY KEY,
           trip_id TEXT NOT NULL,
+          user_id TEXT,
           name TEXT NOT NULL,
           phone TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member',
           is_current_user BOOLEAN NOT NULL DEFAULT FALSE,
           created_at TEXT NOT NULL,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
+
+        ALTER TABLE pockettrip_members
+          ADD COLUMN IF NOT EXISTS user_id TEXT;
+
+        ALTER TABLE pockettrip_members
+          ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
 
         CREATE TABLE IF NOT EXISTS pockettrip_itinerary_items (
           id TEXT PRIMARY KEY,
@@ -165,9 +178,43 @@ export async function ensureDatabaseSchema(): Promise<void> {
           day_number INTEGER,
           note TEXT,
           paid_by_member_id TEXT,
+          created_by_user_id TEXT,
           created_at TEXT NOT NULL,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
+
+        ALTER TABLE pockettrip_expenses
+          ADD COLUMN IF NOT EXISTS created_by_user_id TEXT;
+      `);
+
+      // Non-destructive backfill for existing records (preserves all existing rows!)
+      await pool.query(`
+        UPDATE pockettrip_members m
+        SET user_id = u.id
+        FROM pockettrip_users u
+        WHERE m.user_id IS NULL AND m.phone = u.phone;
+      `);
+
+      await pool.query(`
+        UPDATE pockettrip_trips t
+        SET owner_user_id = first_mem.user_id
+        FROM (
+          SELECT DISTINCT ON (trip_id) trip_id, user_id
+          FROM pockettrip_members
+          WHERE user_id IS NOT NULL
+          ORDER BY trip_id, sort_index ASC, created_at ASC
+        ) AS first_mem
+        WHERE t.id = first_mem.trip_id AND t.owner_user_id IS NULL;
+      `);
+
+      await pool.query(`
+        UPDATE pockettrip_members m
+        SET role = 'owner'
+        FROM pockettrip_trips t
+        WHERE m.trip_id = t.id
+          AND t.owner_user_id IS NOT NULL
+          AND m.user_id = t.owner_user_id
+          AND m.role <> 'owner';
       `);
     })().catch((err) => {
       globalThis.__pocketTripSchemaReady = undefined;
@@ -175,6 +222,27 @@ export async function ensureDatabaseSchema(): Promise<void> {
     });
   }
   return globalThis.__pocketTripSchemaReady;
+}
+
+export async function getUserByIdFromDatabase(
+  userId: string
+): Promise<AuthUser | null> {
+  await ensureDatabaseSchema();
+  const pool = getDbPool();
+  const res = await pool.query(
+    `SELECT id, phone, name, created_at FROM pockettrip_users WHERE id = $1 LIMIT 1`,
+    [userId]
+  );
+  if (res.rows.length === 0) {
+    return null;
+  }
+  const row = res.rows[0];
+  return {
+    id: String(row.id),
+    phone: String(row.phone),
+    name: String(row.name),
+    createdAt: String(row.created_at),
+  };
 }
 
 export async function registerUserInDatabase(input: {
@@ -350,183 +418,24 @@ export async function lookupUserByPhoneInDatabase(
   };
 }
 
-export async function saveStoreToDatabase(
-  data: PocketTripStoreData,
-  options?: { allowEmpty?: boolean }
-): Promise<{ updatedAt: string }> {
-  await ensureDatabaseSchema();
-  const pool = getDbPool();
-  const client = await pool.connect();
-  const updatedAt = new Date().toISOString();
-
-  try {
-    await client.query("BEGIN");
-
-    // Safety guard: never wipe existing trips in DB with an empty trips array unless explicitly deleting the last trip
-    if (data.trips.length === 0 && !options?.allowEmpty) {
-      const existingCountRes = await client.query(
-        "SELECT COUNT(*) AS cnt FROM pockettrip_trips"
-      );
-      const existingCount = Number(existingCountRes.rows[0]?.cnt ?? 0);
-      if (existingCount > 0) {
-        await client.query("ROLLBACK");
-        return { updatedAt };
-      }
-    }
-
-    await client.query("DELETE FROM pockettrip_trips");
-    await client.query("DELETE FROM pockettrip_members");
-    await client.query("DELETE FROM pockettrip_itinerary_items");
-    await client.query("DELETE FROM pockettrip_places");
-    await client.query("DELETE FROM pockettrip_expenses");
-
-    for (let i = 0; i < data.trips.length; i++) {
-      const t = data.trips[i];
-      await client.query(
-        `INSERT INTO pockettrip_trips
-          (id, title, destination, start_date, end_date, base_currency, local_currency, exchange_rate, total_budget, created_at, sort_index)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          t.id,
-          t.title,
-          t.destination,
-          t.startDate,
-          t.endDate,
-          t.baseCurrency || "VND",
-          t.localCurrency || "VND",
-          t.exchangeRate || 1,
-          Math.round(t.totalBudget),
-          t.createdAt,
-          i,
-        ]
-      );
-    }
-
-    const members = data.members ?? [];
-    for (let i = 0; i < members.length; i++) {
-      const m = members[i];
-      await client.query(
-        `INSERT INTO pockettrip_members
-          (id, trip_id, name, phone, is_current_user, created_at, sort_index)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          m.id,
-          m.tripId,
-          m.name,
-          m.phone,
-          Boolean(m.isCurrentUser),
-          m.createdAt,
-          i,
-        ]
-      );
-    }
-
-    for (const item of data.itineraryItems) {
-      await client.query(
-        `INSERT INTO pockettrip_itinerary_items
-          (id, trip_id, day_number, date, start_time, title, place_id, notes, is_done, item_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          item.id,
-          item.tripId,
-          item.dayNumber,
-          item.date,
-          item.startTime,
-          item.title,
-          item.placeId ?? null,
-          item.notes ?? null,
-          Boolean(item.isDone),
-          item.order,
-        ]
-      );
-    }
-
-    for (let i = 0; i < data.places.length; i++) {
-      const p = data.places[i];
-      await client.query(
-        `INSERT INTO pockettrip_places
-          (id, trip_id, name, category, status, area, maps_url, estimated_cost, paid_by_member_id, booking_code, notes, sort_index)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [
-          p.id,
-          p.tripId,
-          p.name,
-          p.category,
-          p.status,
-          p.area ?? null,
-          p.mapsUrl ?? null,
-          p.estimatedCost !== undefined ? Math.round(p.estimatedCost) : null,
-          p.paidByMemberId ?? null,
-          p.bookingCode ?? null,
-          p.notes ?? null,
-          i,
-        ]
-      );
-    }
-
-    for (let i = 0; i < data.expenses.length; i++) {
-      const e = data.expenses[i];
-      await client.query(
-        `INSERT INTO pockettrip_expenses
-          (id, trip_id, amount, currency, amount_in_base, category, date, day_number, note, paid_by_member_id, created_at, sort_index)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [
-          e.id,
-          e.tripId,
-          Math.round(e.amount),
-          e.currency || "VND",
-          Math.round(e.amountInBase),
-          e.category,
-          e.date,
-          e.dayNumber ?? null,
-          e.note ?? null,
-          e.paidByMemberId ?? null,
-          e.createdAt,
-          i,
-        ]
-      );
-    }
-
-    await client.query(
-      `INSERT INTO pockettrip_meta (key, value, updated_at)
-       VALUES ('active_trip_id', $1, $2)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
-      [data.activeTripId, updatedAt]
-    );
-
-    await client.query(
-      `INSERT INTO pockettrip_meta (key, value, updated_at)
-       VALUES ('current_member_map', $1, $2)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
-      [JSON.stringify(data.currentMemberIdByTrip ?? {}), updatedAt]
-    );
-
-    await client.query(
-      `INSERT INTO pockettrip_meta (key, value, updated_at)
-       VALUES ('last_synced_at', $1, $2)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
-      [updatedAt, updatedAt]
-    );
-
-    await client.query("COMMIT");
-    return { updatedAt };
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-export async function loadOrSeedStoreFromDatabase(): Promise<{
+export async function loadUserStoreFromDatabase(user: AuthUser): Promise<{
   data: PocketTripStoreData;
   updatedAt: string;
 }> {
   await ensureDatabaseSchema();
   const pool = getDbPool();
+  const normalizedPhone = normalizePhone(user.phone);
 
+  // Strictly load ONLY trips where this user is the owner OR an invited member
   const tripsRes = await pool.query(
-    `SELECT * FROM pockettrip_trips ORDER BY sort_index ASC, created_at ASC`
+    `SELECT DISTINCT t.*
+     FROM pockettrip_trips t
+     LEFT JOIN pockettrip_members m ON m.trip_id = t.id
+     WHERE t.owner_user_id = $1
+        OR m.user_id = $1
+        OR m.phone = $2
+     ORDER BY t.sort_index ASC, t.created_at ASC`,
+    [user.id, normalizedPhone]
   );
 
   if (tripsRes.rows.length === 0) {
@@ -536,23 +445,34 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
     };
   }
 
-  const [membersRes, itinRes, placesRes, expensesRes, metaRes] =
-    await Promise.all([
-      pool.query(
-        `SELECT * FROM pockettrip_members ORDER BY sort_index ASC, created_at ASC`
-      ),
-      pool.query(
-        `SELECT * FROM pockettrip_itinerary_items ORDER BY day_number ASC, item_order ASC, start_time ASC`
-      ),
-      pool.query(`SELECT * FROM pockettrip_places ORDER BY sort_index ASC`),
-      pool.query(`SELECT * FROM pockettrip_expenses ORDER BY sort_index ASC`),
-      pool.query(`SELECT key, value FROM pockettrip_meta`),
-    ]);
+  const allowedTripIds = tripsRes.rows.map((r) => String(r.id));
 
-  const metaMap = new Map<string, string>();
-  for (const row of metaRes.rows) {
-    metaMap.set(String(row.key), String(row.value));
-  }
+  const [membersRes, itinRes, placesRes, expensesRes] = await Promise.all([
+    pool.query(
+      `SELECT * FROM pockettrip_members
+       WHERE trip_id = ANY($1::text[])
+       ORDER BY sort_index ASC, created_at ASC`,
+      [allowedTripIds]
+    ),
+    pool.query(
+      `SELECT * FROM pockettrip_itinerary_items
+       WHERE trip_id = ANY($1::text[])
+       ORDER BY day_number ASC, item_order ASC, start_time ASC`,
+      [allowedTripIds]
+    ),
+    pool.query(
+      `SELECT * FROM pockettrip_places
+       WHERE trip_id = ANY($1::text[])
+       ORDER BY sort_index ASC`,
+      [allowedTripIds]
+    ),
+    pool.query(
+      `SELECT * FROM pockettrip_expenses
+       WHERE trip_id = ANY($1::text[])
+       ORDER BY sort_index ASC, created_at DESC`,
+      [allowedTripIds]
+    ),
+  ]);
 
   const trips: Trip[] = tripsRes.rows.map((row) => ({
     id: String(row.id),
@@ -564,17 +484,27 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
     localCurrency: String(row.local_currency || "VND"),
     exchangeRate: Number(row.exchange_rate) || 1,
     totalBudget: Number(row.total_budget) || 0,
+    ...(row.owner_user_id ? { ownerUserId: String(row.owner_user_id) } : {}),
     createdAt: String(row.created_at),
   }));
 
-  const members: TripMember[] = membersRes.rows.map((row) => ({
-    id: String(row.id),
-    tripId: String(row.trip_id),
-    name: String(row.name),
-    phone: String(row.phone),
-    ...(row.is_current_user ? { isCurrentUser: true } : {}),
-    createdAt: String(row.created_at),
-  }));
+  const members: TripMember[] = membersRes.rows.map((row) => {
+    const rowUserId = row.user_id ? String(row.user_id) : undefined;
+    const rowPhone = String(row.phone);
+    const isMe =
+      rowUserId === user.id || normalizePhone(rowPhone) === normalizedPhone;
+    const role: TripMemberRole = row.role === "owner" ? "owner" : "member";
+    return {
+      id: String(row.id),
+      tripId: String(row.trip_id),
+      ...(rowUserId ? { userId: rowUserId } : {}),
+      name: String(row.name),
+      phone: rowPhone,
+      role,
+      ...(isMe ? { isCurrentUser: true } : {}),
+      createdAt: String(row.created_at),
+    };
+  });
 
   const itineraryItems: ItineraryItem[] = itinRes.rows.map((row) => ({
     id: String(row.id),
@@ -622,35 +552,23 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
     ...(row.paid_by_member_id
       ? { paidByMemberId: String(row.paid_by_member_id) }
       : {}),
+    ...(row.created_by_user_id
+      ? { createdByUserId: String(row.created_by_user_id) }
+      : {}),
     createdAt: String(row.created_at),
   }));
 
-  const savedActiveId = metaMap.get("active_trip_id");
-  const activeTripId =
-    savedActiveId && trips.some((t) => t.id === savedActiveId)
-      ? savedActiveId
-      : trips[0].id;
-
-  let currentMemberIdByTrip: Record<string, string> = {};
-  const rawCurrentMap = metaMap.get("current_member_map");
-  if (rawCurrentMap) {
-    try {
-      const parsed = JSON.parse(rawCurrentMap);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        currentMemberIdByTrip = parsed as Record<string, string>;
-      }
-    } catch {
-      currentMemberIdByTrip = {};
+  const currentMemberIdByTrip: Record<string, string> = {};
+  for (const m of members) {
+    if (m.isCurrentUser) {
+      currentMemberIdByTrip[m.tripId] = m.id;
     }
   }
-
-  const updatedAt =
-    metaMap.get("last_synced_at") ?? new Date().toISOString();
 
   return {
     data: {
       schemaVersion: 1,
-      activeTripId,
+      activeTripId: trips[0].id,
       trips,
       itineraryItems,
       places,
@@ -658,6 +576,950 @@ export async function loadOrSeedStoreFromDatabase(): Promise<{
       members,
       currentMemberIdByTrip,
     },
-    updatedAt,
+    updatedAt: new Date().toISOString(),
   };
+}
+
+export interface TripAccessInfo {
+  tripId: string;
+  tripStartDate: string;
+  ownerUserId: string | null;
+  isMember: boolean;
+  isOwner: boolean;
+  callerMemberId: string | null;
+}
+
+async function getTripAccess(
+  client: PoolClient,
+  tripId: string,
+  user: AuthUser
+): Promise<TripAccessInfo | null> {
+  const tripRes = await client.query(
+    `SELECT id, start_date, owner_user_id FROM pockettrip_trips WHERE id = $1 LIMIT 1`,
+    [tripId]
+  );
+  if (tripRes.rows.length === 0) {
+    return null;
+  }
+  const tripRow = tripRes.rows[0];
+  const ownerUserId = tripRow.owner_user_id
+    ? String(tripRow.owner_user_id)
+    : null;
+  const normalizedPhone = normalizePhone(user.phone);
+
+  const memRes = await client.query(
+    `SELECT id, role, user_id FROM pockettrip_members
+     WHERE trip_id = $1 AND (user_id = $2 OR phone = $3)
+     LIMIT 1`,
+    [tripId, user.id, normalizedPhone]
+  );
+
+  const callerMember = memRes.rows[0] ?? null;
+  const isOwner =
+    ownerUserId === user.id || callerMember?.role === "owner";
+  const isMember = isOwner || Boolean(callerMember);
+
+  return {
+    tripId: String(tripRow.id),
+    tripStartDate: String(tripRow.start_date || ""),
+    ownerUserId,
+    isMember,
+    isOwner,
+    callerMemberId: callerMember ? String(callerMember.id) : null,
+  };
+}
+
+function mapPlaceCategoryToExpenseCategory(
+  category: PlaceCategory
+): ExpenseCategory {
+  switch (category) {
+    case "hotel":
+      return "hotel";
+    case "food":
+    case "cafe":
+      return "food";
+    case "spot":
+      return "ticket";
+    default:
+      return "other";
+  }
+}
+
+async function syncPlaceLinkedExpenseInDb(
+  client: PoolClient,
+  place: {
+    id: string;
+    tripId: string;
+    name: string;
+    category: PlaceCategory;
+    status: PlaceStatus;
+    estimatedCost?: number;
+    paidByMemberId?: string;
+    bookingCode?: string;
+  },
+  tripStartDate: string,
+  actorUserId: string
+): Promise<void> {
+  const linkedExpenseId = `exp-place-${place.id}`;
+  const isPaid = place.status === "booked" || place.status === "visited";
+  const cost =
+    typeof place.estimatedCost === "number" && place.estimatedCost > 0
+      ? Math.round(place.estimatedCost)
+      : 0;
+
+  if (!isPaid || cost <= 0) {
+    await client.query(`DELETE FROM pockettrip_expenses WHERE id = $1`, [
+      linkedExpenseId,
+    ]);
+    return;
+  }
+
+  const statusLabel = place.status === "booked" ? "Đã đặt" : "Đã ghé";
+  const noteText = `${statusLabel}: ${place.name}${
+    place.bookingCode ? ` (Mã: ${place.bookingCode})` : ""
+  }`;
+  const expenseCategory = mapPlaceCategoryToExpenseCategory(place.category);
+  const nowIso = new Date().toISOString();
+
+  await client.query(
+    `INSERT INTO pockettrip_expenses
+      (id, trip_id, amount, currency, amount_in_base, category, date, day_number, note, paid_by_member_id, created_by_user_id, created_at, sort_index)
+     VALUES ($1, $2, $3, 'VND', $3, $4, $5, 1, $6, $7, $8, $9, 0)
+     ON CONFLICT (id) DO UPDATE SET
+       amount = EXCLUDED.amount,
+       amount_in_base = EXCLUDED.amount_in_base,
+       category = EXCLUDED.category,
+       note = EXCLUDED.note,
+       paid_by_member_id = COALESCE(EXCLUDED.paid_by_member_id, pockettrip_expenses.paid_by_member_id)`,
+    [
+      linkedExpenseId,
+      place.tripId,
+      cost,
+      expenseCategory,
+      tripStartDate || nowIso.slice(0, 10),
+      noteText,
+      place.paidByMemberId ?? null,
+      actorUserId,
+      nowIso,
+    ]
+  );
+}
+
+export type AuthorizedMutationPayload =
+  | {
+      type: "CREATE_TRIP";
+      trip: Trip;
+      ownerMember: TripMember;
+    }
+  | {
+      type: "UPDATE_TRIP";
+      tripId: string;
+      updates: {
+        title?: string;
+        destination?: string;
+        startDate?: string;
+        endDate?: string;
+        totalBudget?: number;
+      };
+    }
+  | {
+      type: "DELETE_TRIP";
+      tripId: string;
+    }
+  | {
+      type: "INVITE_MEMBER";
+      tripId: string;
+      phone: string;
+    }
+  | {
+      type: "REMOVE_MEMBER";
+      tripId: string;
+      memberId: string;
+    }
+  | {
+      type: "LEAVE_TRIP";
+      tripId: string;
+    }
+  | {
+      type: "ADD_ITINERARY_ITEM";
+      item: ItineraryItem;
+    }
+  | {
+      type: "UPDATE_ITINERARY_ITEM";
+      tripId: string;
+      id: string;
+      updates: Partial<ItineraryItem>;
+    }
+  | {
+      type: "DELETE_ITINERARY_ITEM";
+      tripId: string;
+      id: string;
+    }
+  | {
+      type: "TOGGLE_ITINERARY_DONE";
+      tripId: string;
+      id: string;
+    }
+  | {
+      type: "MOVE_ITINERARY_ITEM";
+      tripId: string;
+      id: string;
+      direction: "up" | "down";
+    }
+  | {
+      type: "ADD_PLACE";
+      place: PlaceItem;
+    }
+  | {
+      type: "UPDATE_PLACE";
+      tripId: string;
+      id: string;
+      updates: Partial<PlaceItem>;
+    }
+  | {
+      type: "DELETE_PLACE";
+      tripId: string;
+      id: string;
+    }
+  | {
+      type: "ADD_EXPENSE";
+      expense: ExpenseItem;
+    }
+  | {
+      type: "UPDATE_EXPENSE";
+      tripId: string;
+      id: string;
+      updates: Partial<ExpenseItem>;
+    }
+  | {
+      type: "DELETE_EXPENSE";
+      tripId: string;
+      id: string;
+    };
+
+export type MutationResult =
+  | { ok: true; data: PocketTripStoreData; updatedAt: string; message?: string }
+  | { ok: false; error: string; status: number };
+
+export async function executeAuthorizedMutation(
+  user: AuthUser,
+  payload: AuthorizedMutationPayload
+): Promise<MutationResult> {
+  await ensureDatabaseSchema();
+  const pool = getDbPool();
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    switch (payload.type) {
+      case "CREATE_TRIP": {
+        const { trip, ownerMember } = payload;
+        const maxSortRes = await client.query(
+          `SELECT COALESCE(MAX(sort_index), -1) + 1 AS next_sort FROM pockettrip_trips`
+        );
+        const nextSort = Number(maxSortRes.rows[0]?.next_sort ?? 0);
+
+        await client.query(
+          `INSERT INTO pockettrip_trips
+            (id, title, destination, start_date, end_date, base_currency, local_currency, exchange_rate, total_budget, owner_user_id, created_at, sort_index)
+           VALUES ($1, $2, $3, $4, $5, 'VND', 'VND', 1, $6, $7, $8, $9)`,
+          [
+            trip.id,
+            trip.title.trim(),
+            trip.destination.trim(),
+            trip.startDate,
+            trip.endDate,
+            Math.max(0, Math.round(trip.totalBudget || 0)),
+            user.id,
+            trip.createdAt || new Date().toISOString(),
+            nextSort,
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO pockettrip_members
+            (id, trip_id, user_id, name, phone, role, is_current_user, created_at, sort_index)
+           VALUES ($1, $2, $3, $4, $5, 'owner', TRUE, $6, 0)`,
+          [
+            ownerMember.id,
+            trip.id,
+            user.id,
+            user.name,
+            normalizePhone(user.phone),
+            ownerMember.createdAt || new Date().toISOString(),
+          ]
+        );
+        break;
+      }
+
+      case "UPDATE_TRIP": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy chuyến đi.", status: 404 };
+        }
+        if (!access.isOwner) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Chỉ Trưởng nhóm mới có quyền chỉnh sửa thông tin chuyến đi.",
+            status: 403,
+          };
+        }
+
+        const curRes = await client.query(
+          `SELECT title, destination, start_date, end_date, total_budget FROM pockettrip_trips WHERE id = $1`,
+          [payload.tripId]
+        );
+        const cur = curRes.rows[0];
+        const u = payload.updates;
+        await client.query(
+          `UPDATE pockettrip_trips
+           SET title = $1, destination = $2, start_date = $3, end_date = $4, total_budget = $5
+           WHERE id = $6`,
+          [
+            u.title !== undefined ? u.title.trim() : cur.title,
+            u.destination !== undefined ? u.destination.trim() : cur.destination,
+            u.startDate !== undefined ? u.startDate : cur.start_date,
+            u.endDate !== undefined ? u.endDate : cur.end_date,
+            u.totalBudget !== undefined
+              ? Math.max(0, Math.round(u.totalBudget))
+              : Number(cur.total_budget),
+            payload.tripId,
+          ]
+        );
+        break;
+      }
+
+      case "DELETE_TRIP": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy chuyến đi.", status: 404 };
+        }
+        if (!access.isOwner) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Chỉ Trưởng nhóm mới có quyền xóa chuyến đi này.",
+            status: 403,
+          };
+        }
+
+        await client.query(
+          `DELETE FROM pockettrip_expenses WHERE trip_id = $1`,
+          [payload.tripId]
+        );
+        await client.query(
+          `DELETE FROM pockettrip_places WHERE trip_id = $1`,
+          [payload.tripId]
+        );
+        await client.query(
+          `DELETE FROM pockettrip_itinerary_items WHERE trip_id = $1`,
+          [payload.tripId]
+        );
+        await client.query(
+          `DELETE FROM pockettrip_members WHERE trip_id = $1`,
+          [payload.tripId]
+        );
+        await client.query(`DELETE FROM pockettrip_trips WHERE id = $1`, [
+          payload.tripId,
+        ]);
+        break;
+      }
+
+      case "INVITE_MEMBER": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy chuyến đi.", status: 404 };
+        }
+        if (!access.isOwner) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Chỉ Trưởng nhóm mới có quyền mời thêm thành viên.",
+            status: 403,
+          };
+        }
+
+        const normalizedPhone = normalizePhone(payload.phone);
+        const userRes = await client.query(
+          `SELECT id, name, phone FROM pockettrip_users WHERE phone = $1 LIMIT 1`,
+          [normalizedPhone]
+        );
+        if (userRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error:
+              "Số điện thoại này chưa tạo tài khoản trên hệ thống. Người được mời cần đăng ký trước.",
+            status: 404,
+          };
+        }
+        const targetUser = userRes.rows[0];
+
+        const dupRes = await client.query(
+          `SELECT id FROM pockettrip_members WHERE trip_id = $1 AND (user_id = $2 OR phone = $3) LIMIT 1`,
+          [payload.tripId, String(targetUser.id), normalizedPhone]
+        );
+        if (dupRes.rows.length > 0) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Số điện thoại này đã có trong nhóm chuyến đi.",
+            status: 409,
+          };
+        }
+
+        const maxSortRes = await client.query(
+          `SELECT COALESCE(MAX(sort_index), -1) + 1 AS next_sort FROM pockettrip_members WHERE trip_id = $1`,
+          [payload.tripId]
+        );
+        const nextSort = Number(maxSortRes.rows[0]?.next_sort ?? 1);
+
+        await client.query(
+          `INSERT INTO pockettrip_members
+            (id, trip_id, user_id, name, phone, role, is_current_user, created_at, sort_index)
+           VALUES ($1, $2, $3, $4, $5, 'member', FALSE, $6, $7)`,
+          [
+            generateEntityId("mem"),
+            payload.tripId,
+            String(targetUser.id),
+            String(targetUser.name),
+            String(targetUser.phone),
+            new Date().toISOString(),
+            nextSort,
+          ]
+        );
+        break;
+      }
+
+      case "REMOVE_MEMBER": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy chuyến đi.", status: 404 };
+        }
+        if (!access.isOwner) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Chỉ Trưởng nhóm mới có quyền xóa thành viên khỏi nhóm.",
+            status: 403,
+          };
+        }
+
+        const memRes = await client.query(
+          `SELECT id, role, user_id FROM pockettrip_members WHERE id = $1 AND trip_id = $2 LIMIT 1`,
+          [payload.memberId, payload.tripId]
+        );
+        if (memRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy thành viên.", status: 404 };
+        }
+        const target = memRes.rows[0];
+        if (target.role === "owner" || target.user_id === access.ownerUserId) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Không thể xóa Trưởng nhóm khỏi chuyến đi.",
+            status: 400,
+          };
+        }
+
+        await client.query(
+          `DELETE FROM pockettrip_members WHERE id = $1 AND trip_id = $2`,
+          [payload.memberId, payload.tripId]
+        );
+        break;
+      }
+
+      case "LEAVE_TRIP": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không phải thành viên của chuyến đi này.",
+            status: 403,
+          };
+        }
+        if (access.isOwner) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error:
+              "Trưởng nhóm không thể rời nhóm. Nếu muốn kết thúc, hãy xóa chuyến đi.",
+            status: 400,
+          };
+        }
+        await client.query(
+          `DELETE FROM pockettrip_members WHERE trip_id = $1 AND (user_id = $2 OR phone = $3)`,
+          [payload.tripId, user.id, normalizePhone(user.phone)]
+        );
+        break;
+      }
+
+      case "ADD_ITINERARY_ITEM": {
+        const access = await getTripAccess(client, payload.item.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền thêm lịch trình cho chuyến đi này.",
+            status: 403,
+          };
+        }
+        const it = payload.item;
+        await client.query(
+          `INSERT INTO pockettrip_itinerary_items
+            (id, trip_id, day_number, date, start_time, title, place_id, notes, is_done, item_order)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            it.id,
+            it.tripId,
+            Math.max(1, Math.round(it.dayNumber || 1)),
+            it.date,
+            it.startTime || "08:00",
+            it.title.trim(),
+            it.placeId ?? null,
+            it.notes ?? null,
+            Boolean(it.isDone),
+            it.order || Date.now(),
+          ]
+        );
+        break;
+      }
+
+      case "UPDATE_ITINERARY_ITEM": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền sửa lịch trình của chuyến đi này.",
+            status: 403,
+          };
+        }
+        const curRes = await client.query(
+          `SELECT * FROM pockettrip_itinerary_items WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (curRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy hoạt động.", status: 404 };
+        }
+        const cur = curRes.rows[0];
+        const u = payload.updates;
+        await client.query(
+          `UPDATE pockettrip_itinerary_items
+           SET day_number = $1, date = $2, start_time = $3, title = $4, place_id = $5, notes = $6, is_done = $7, item_order = $8
+           WHERE id = $9 AND trip_id = $10`,
+          [
+            u.dayNumber !== undefined
+              ? Math.max(1, Math.round(u.dayNumber))
+              : cur.day_number,
+            u.date !== undefined ? u.date : cur.date,
+            u.startTime !== undefined ? u.startTime : cur.start_time,
+            u.title !== undefined ? u.title.trim() : cur.title,
+            u.placeId !== undefined ? u.placeId || null : cur.place_id,
+            u.notes !== undefined ? u.notes || null : cur.notes,
+            u.isDone !== undefined ? Boolean(u.isDone) : cur.is_done,
+            u.order !== undefined ? u.order : cur.item_order,
+            payload.id,
+            payload.tripId,
+          ]
+        );
+        break;
+      }
+
+      case "DELETE_ITINERARY_ITEM": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền xóa hoạt động của chuyến đi này.",
+            status: 403,
+          };
+        }
+        await client.query(
+          `DELETE FROM pockettrip_itinerary_items WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        break;
+      }
+
+      case "TOGGLE_ITINERARY_DONE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền cập nhật lịch trình này.",
+            status: 403,
+          };
+        }
+        await client.query(
+          `UPDATE pockettrip_itinerary_items SET is_done = NOT is_done WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        break;
+      }
+
+      case "MOVE_ITINERARY_ITEM": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền sắp xếp lịch trình này.",
+            status: 403,
+          };
+        }
+        const targetRes = await client.query(
+          `SELECT id, day_number FROM pockettrip_itinerary_items WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (targetRes.rows.length > 0) {
+          const dayNum = Number(targetRes.rows[0].day_number);
+          const dayItemsRes = await client.query(
+            `SELECT id FROM pockettrip_itinerary_items
+             WHERE trip_id = $1 AND day_number = $2
+             ORDER BY item_order ASC, start_time ASC`,
+            [payload.tripId, dayNum]
+          );
+          const ids = dayItemsRes.rows.map((r) => String(r.id));
+          const idx = ids.indexOf(payload.id);
+          const swapIdx = payload.direction === "up" ? idx - 1 : idx + 1;
+          if (idx !== -1 && swapIdx >= 0 && swapIdx < ids.length) {
+            const [moved] = ids.splice(idx, 1);
+            ids.splice(swapIdx, 0, moved);
+            for (let i = 0; i < ids.length; i++) {
+              await client.query(
+                `UPDATE pockettrip_itinerary_items SET item_order = $1 WHERE id = $2 AND trip_id = $3`,
+                [i + 1, ids[i], payload.tripId]
+              );
+            }
+          }
+        }
+        break;
+      }
+
+      case "ADD_PLACE": {
+        const access = await getTripAccess(client, payload.place.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền thêm địa điểm cho chuyến đi này.",
+            status: 403,
+          };
+        }
+        const p = payload.place;
+        const maxSortRes = await client.query(
+          `SELECT COALESCE(MAX(sort_index), -1) + 1 AS next_sort FROM pockettrip_places WHERE trip_id = $1`,
+          [p.tripId]
+        );
+        const nextSort = Number(maxSortRes.rows[0]?.next_sort ?? 0);
+
+        await client.query(
+          `INSERT INTO pockettrip_places
+            (id, trip_id, name, category, status, area, maps_url, estimated_cost, paid_by_member_id, booking_code, notes, sort_index)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [
+            p.id,
+            p.tripId,
+            p.name.trim(),
+            p.category,
+            p.status,
+            p.area ?? null,
+            p.mapsUrl ?? null,
+            p.estimatedCost !== undefined ? Math.round(p.estimatedCost) : null,
+            p.paidByMemberId ?? null,
+            p.bookingCode ?? null,
+            p.notes ?? null,
+            nextSort,
+          ]
+        );
+
+        await syncPlaceLinkedExpenseInDb(
+          client,
+          p,
+          access.tripStartDate,
+          user.id
+        );
+        break;
+      }
+
+      case "UPDATE_PLACE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền sửa địa điểm của chuyến đi này.",
+            status: 403,
+          };
+        }
+        const curRes = await client.query(
+          `SELECT * FROM pockettrip_places WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (curRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy địa điểm.", status: 404 };
+        }
+        const cur = curRes.rows[0];
+        const u = payload.updates;
+
+        const nextName = u.name !== undefined ? u.name.trim() : String(cur.name);
+        const nextCategory = (u.category ?? cur.category) as PlaceCategory;
+        const nextStatus = (u.status ?? cur.status) as PlaceStatus;
+        const nextArea =
+          u.area !== undefined ? u.area.trim() || null : cur.area;
+        const nextMapsUrl =
+          u.mapsUrl !== undefined ? u.mapsUrl.trim() || null : cur.maps_url;
+        const nextEstimatedCost =
+          u.estimatedCost !== undefined
+            ? u.estimatedCost >= 0
+              ? Math.round(u.estimatedCost)
+              : null
+            : cur.estimated_cost !== null && cur.estimated_cost !== undefined
+              ? Number(cur.estimated_cost)
+              : null;
+        const nextPaidBy =
+          u.paidByMemberId !== undefined
+            ? u.paidByMemberId.trim() || null
+            : cur.paid_by_member_id;
+        const nextBookingCode =
+          u.bookingCode !== undefined
+            ? u.bookingCode.trim() || null
+            : cur.booking_code;
+        const nextNotes =
+          u.notes !== undefined ? u.notes.trim() || null : cur.notes;
+
+        await client.query(
+          `UPDATE pockettrip_places
+           SET name = $1, category = $2, status = $3, area = $4, maps_url = $5, estimated_cost = $6, paid_by_member_id = $7, booking_code = $8, notes = $9
+           WHERE id = $10 AND trip_id = $11`,
+          [
+            nextName,
+            nextCategory,
+            nextStatus,
+            nextArea,
+            nextMapsUrl,
+            nextEstimatedCost,
+            nextPaidBy,
+            nextBookingCode,
+            nextNotes,
+            payload.id,
+            payload.tripId,
+          ]
+        );
+
+        await syncPlaceLinkedExpenseInDb(
+          client,
+          {
+            id: payload.id,
+            tripId: payload.tripId,
+            name: nextName,
+            category: nextCategory,
+            status: nextStatus,
+            estimatedCost: nextEstimatedCost ?? undefined,
+            paidByMemberId: nextPaidBy ?? undefined,
+            bookingCode: nextBookingCode ?? undefined,
+          },
+          access.tripStartDate,
+          user.id
+        );
+        break;
+      }
+
+      case "DELETE_PLACE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền xóa địa điểm của chuyến đi này.",
+            status: 403,
+          };
+        }
+        await client.query(
+          `DELETE FROM pockettrip_places WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        await client.query(
+          `DELETE FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,
+          [`exp-place-${payload.id}`, payload.tripId]
+        );
+        break;
+      }
+
+      case "ADD_EXPENSE": {
+        const access = await getTripAccess(
+          client,
+          payload.expense.tripId,
+          user
+        );
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền ghi chi tiêu cho chuyến đi này.",
+            status: 403,
+          };
+        }
+        const e = payload.expense;
+        const amount = Math.max(0, Math.round(e.amount || 0));
+        const payerId = e.paidByMemberId || access.callerMemberId || null;
+
+        await client.query(
+          `INSERT INTO pockettrip_expenses
+            (id, trip_id, amount, currency, amount_in_base, category, date, day_number, note, paid_by_member_id, created_by_user_id, created_at, sort_index)
+           VALUES ($1, $2, $3, 'VND', $3, $4, $5, $6, $7, $8, $9, $10, 0)`,
+          [
+            e.id,
+            e.tripId,
+            amount,
+            e.category,
+            e.date,
+            e.dayNumber ?? null,
+            e.note ?? null,
+            payerId,
+            user.id,
+            e.createdAt || new Date().toISOString(),
+          ]
+        );
+        break;
+      }
+
+      case "UPDATE_EXPENSE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền sửa chi tiêu của chuyến đi này.",
+            status: 403,
+          };
+        }
+        const curRes = await client.query(
+          `SELECT * FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (curRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy khoản chi.", status: 404 };
+        }
+        const cur = curRes.rows[0];
+        const canEdit =
+          access.isOwner ||
+          (cur.created_by_user_id && cur.created_by_user_id === user.id) ||
+          (access.callerMemberId &&
+            cur.paid_by_member_id === access.callerMemberId);
+
+        if (!canEdit) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error:
+              "Chỉ Trưởng nhóm hoặc người tạo / người chi khoản này mới được chỉnh sửa.",
+            status: 403,
+          };
+        }
+
+        const u = payload.updates;
+        const nextAmount =
+          u.amount !== undefined
+            ? Math.max(0, Math.round(u.amount))
+            : Number(cur.amount);
+
+        await client.query(
+          `UPDATE pockettrip_expenses
+           SET amount = $1, amount_in_base = $1, category = $2, date = $3, day_number = $4, note = $5, paid_by_member_id = $6
+           WHERE id = $7 AND trip_id = $8`,
+          [
+            nextAmount,
+            u.category ?? cur.category,
+            u.date ?? cur.date,
+            u.dayNumber !== undefined ? u.dayNumber : cur.day_number,
+            u.note !== undefined ? u.note.trim() || null : cur.note,
+            u.paidByMemberId !== undefined
+              ? u.paidByMemberId.trim() || null
+              : cur.paid_by_member_id,
+            payload.id,
+            payload.tripId,
+          ]
+        );
+        break;
+      }
+
+      case "DELETE_EXPENSE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền xóa chi tiêu của chuyến đi này.",
+            status: 403,
+          };
+        }
+        const curRes = await client.query(
+          `SELECT created_by_user_id, paid_by_member_id FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (curRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy khoản chi.", status: 404 };
+        }
+        const cur = curRes.rows[0];
+        const canDelete =
+          access.isOwner ||
+          (cur.created_by_user_id && cur.created_by_user_id === user.id) ||
+          (access.callerMemberId &&
+            cur.paid_by_member_id === access.callerMemberId);
+
+        if (!canDelete) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error:
+              "Chỉ Trưởng nhóm hoặc người tạo / người chi khoản này mới được xóa.",
+            status: 403,
+          };
+        }
+
+        await client.query(
+          `DELETE FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        break;
+      }
+    }
+
+    await client.query("COMMIT");
+    const fresh = await loadUserStoreFromDatabase(user);
+    return {
+      ok: true,
+      data: fresh.data,
+      updatedAt: fresh.updatedAt,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("executeAuthorizedMutation error:", error);
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Không thể thực hiện thay đổi trên cơ sở dữ liệu.",
+      status: 500,
+    };
+  } finally {
+    client.release();
+  }
 }

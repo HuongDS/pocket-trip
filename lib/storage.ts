@@ -230,9 +230,14 @@ export function validateStoreData(
   };
 }
 
+export function getUserStorageKey(userId?: string | null): string {
+  return userId ? `${STORAGE_KEY}:${userId}` : STORAGE_KEY;
+}
+
 export function saveStore(
   data: PocketTripStoreData,
-  storage?: StorageAdapter
+  storage?: StorageAdapter,
+  storageKey: string = STORAGE_KEY
 ): SaveStoreResult {
   const targetStorage = storage ?? getDefaultStorage();
   if (!targetStorage) {
@@ -242,14 +247,17 @@ export function saveStore(
     };
   }
   try {
-    targetStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    targetStorage.setItem(storageKey, JSON.stringify(data));
     return { ok: true };
   } catch (error) {
     return { ok: false, error };
   }
 }
 
-export function clearStore(storage?: StorageAdapter): SaveStoreResult {
+export function clearStore(
+  storage?: StorageAdapter,
+  storageKey: string = STORAGE_KEY
+): SaveStoreResult {
   const targetStorage = storage ?? getDefaultStorage();
   if (!targetStorage) {
     return {
@@ -258,7 +266,7 @@ export function clearStore(storage?: StorageAdapter): SaveStoreResult {
     };
   }
   try {
-    targetStorage.removeItem(STORAGE_KEY);
+    targetStorage.removeItem(storageKey);
     return { ok: true };
   } catch (error) {
     return { ok: false, error };
@@ -267,7 +275,8 @@ export function clearStore(storage?: StorageAdapter): SaveStoreResult {
 
 export function loadOrInitStore(
   seedFactory: () => PocketTripStoreData,
-  storage?: StorageAdapter
+  storage?: StorageAdapter,
+  storageKey: string = STORAGE_KEY
 ): PocketTripStoreData {
   const targetStorage = storage ?? getDefaultStorage();
   if (!targetStorage) {
@@ -276,14 +285,14 @@ export function loadOrInitStore(
 
   let rawText: string | null = null;
   try {
-    rawText = targetStorage.getItem(STORAGE_KEY);
+    rawText = targetStorage.getItem(storageKey);
   } catch {
     return seedFactory();
   }
 
   if (rawText === null || rawText.trim().length === 0) {
     const seed = seedFactory();
-    saveStore(seed, targetStorage);
+    saveStore(seed, targetStorage, storageKey);
     return seed;
   }
 
@@ -292,16 +301,16 @@ export function loadOrInitStore(
     const validated = validateStoreData(parsed);
     if (!validated) {
       const seed = seedFactory();
-      saveStore(seed, targetStorage);
+      saveStore(seed, targetStorage, storageKey);
       return seed;
     }
     if (validated.hadDanglingActiveTrip) {
-      saveStore(validated.data, targetStorage);
+      saveStore(validated.data, targetStorage, storageKey);
     }
     return validated.data;
   } catch {
     const seed = seedFactory();
-    saveStore(seed, targetStorage);
+    saveStore(seed, targetStorage, storageKey);
     return seed;
   }
 }

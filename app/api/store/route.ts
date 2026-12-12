@@ -1,15 +1,33 @@
 import { NextResponse } from "next/server";
+import { getSessionUserFromCookies } from "@/lib/auth-session";
 import {
-  loadOrSeedStoreFromDatabase,
-  saveStoreToDatabase,
+  executeAuthorizedMutation,
+  getUserByIdFromDatabase,
+  loadUserStoreFromDatabase,
+  type AuthorizedMutationPayload,
 } from "@/lib/db";
-import { validateStoreData } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const { data, updatedAt } = await loadOrSeedStoreFromDatabase();
+    const sessionUser = await getSessionUserFromCookies();
+    if (!sessionUser) {
+      return NextResponse.json(
+        { ok: false, error: "Vui lòng đăng nhập để xem dữ liệu chuyến đi." },
+        { status: 401 }
+      );
+    }
+
+    const dbUser = await getUserByIdFromDatabase(sessionUser.id);
+    if (!dbUser) {
+      return NextResponse.json(
+        { ok: false, error: "Phiên đăng nhập không hợp lệ." },
+        { status: 401 }
+      );
+    }
+
+    const { data, updatedAt } = await loadUserStoreFromDatabase(dbUser);
     return NextResponse.json({
       ok: true,
       data,
@@ -30,41 +48,47 @@ export async function GET() {
   }
 }
 
-export async function PUT(request: Request) {
+export async function POST(request: Request) {
   try {
-    const body: unknown = await request.json();
-    const payload =
-      body && typeof body === "object" && "data" in body
-        ? (body as { data: unknown }).data
-        : body;
-    const allowEmpty =
-      Boolean(
-        body &&
-          typeof body === "object" &&
-          "allowEmpty" in body &&
-          (body as { allowEmpty?: unknown }).allowEmpty === true
-      );
-
-    const validated = validateStoreData(payload);
-    if (!validated) {
+    const sessionUser = await getSessionUserFromCookies();
+    if (!sessionUser) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: "Dữ liệu gửi lên không đúng định dạng PocketTripStoreData.",
-        },
+        { ok: false, error: "Vui lòng đăng nhập để thực hiện thao tác này." },
+        { status: 401 }
+      );
+    }
+
+    const dbUser = await getUserByIdFromDatabase(sessionUser.id);
+    if (!dbUser) {
+      return NextResponse.json(
+        { ok: false, error: "Phiên đăng nhập không hợp lệ." },
+        { status: 401 }
+      );
+    }
+
+    const body = (await request.json()) as AuthorizedMutationPayload | null;
+    if (!body || typeof body !== "object" || typeof body.type !== "string") {
+      return NextResponse.json(
+        { ok: false, error: "Yêu cầu thay đổi dữ liệu không hợp lệ." },
         { status: 400 }
       );
     }
 
-    const { updatedAt } = await saveStoreToDatabase(validated.data, {
-      allowEmpty,
-    });
+    const result = await executeAuthorizedMutation(dbUser, body);
+    if (!result.ok) {
+      return NextResponse.json(
+        { ok: false, error: result.error },
+        { status: result.status }
+      );
+    }
+
     return NextResponse.json({
       ok: true,
-      updatedAt,
+      data: result.data,
+      updatedAt: result.updatedAt,
     });
   } catch (error) {
-    console.error("PUT /api/store error:", error);
+    console.error("POST /api/store error:", error);
     return NextResponse.json(
       {
         ok: false,

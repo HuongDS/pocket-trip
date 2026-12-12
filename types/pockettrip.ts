@@ -2,6 +2,8 @@ export type PlaceCategory = "hotel" | "food" | "cafe" | "spot";
 
 export type PlaceStatus = "planned" | "booked" | "visited";
 
+export type TripMemberRole = "owner" | "member";
+
 export type ExpenseCategory =
   | "food"
   | "hotel"
@@ -20,6 +22,7 @@ export interface Trip {
   localCurrency: string;
   exchangeRate: number;
   totalBudget: number;
+  ownerUserId?: string;
   createdAt: string;
 }
 
@@ -36,6 +39,7 @@ export interface TripMember {
   userId?: string;
   name: string;
   phone: string;
+  role?: TripMemberRole;
   isCurrentUser?: boolean;
   createdAt: string;
 }
@@ -78,6 +82,7 @@ export interface ExpenseItem {
   dayNumber?: number;
   note?: string;
   paidByMemberId?: string;
+  createdByUserId?: string;
   createdAt: string;
 }
 

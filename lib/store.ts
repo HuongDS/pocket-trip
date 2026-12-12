@@ -1,5 +1,6 @@
 import { createEmptyStoreData } from "@/lib/seed";
 import type {
+  AuthUser,
   ExpenseCategory,
   ExpenseItem,
   ItineraryItem,
@@ -9,6 +10,7 @@ import type {
   PocketTripStoreData,
   Trip,
   TripMember,
+  TripMemberRole,
 } from "@/types/pockettrip";
 
 export interface NewTripInput {
@@ -18,6 +20,7 @@ export interface NewTripInput {
   startDate: string;
   endDate: string;
   totalBudget: number;
+  ownerUserId?: string;
   baseCurrency?: string;
   localCurrency?: string;
   exchangeRate?: number;
@@ -35,8 +38,10 @@ export interface UpdateTripInput {
 export interface NewMemberInput {
   id?: string;
   tripId?: string;
+  userId?: string;
   name: string;
   phone: string;
+  role?: TripMemberRole;
   isCurrentUser?: boolean;
   createdAt?: string;
 }
@@ -105,6 +110,7 @@ export interface NewExpenseInput {
   dayNumber?: number;
   note?: string;
   paidByMemberId?: string;
+  createdByUserId?: string;
   currency?: string;
   amountInBase?: number;
   createdAt?: string;
@@ -207,6 +213,7 @@ export function createTripRecord(
     localCurrency,
     exchangeRate,
     totalBudget: sanitizeNonNegativeInteger(input.totalBudget),
+    ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
     createdAt:
       input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
   };
@@ -219,12 +226,52 @@ export function createMemberRecord(
   return {
     id: input.id ?? defaults?.id ?? generateEntityId("mem"),
     tripId: input.tripId,
+    ...(input.userId ? { userId: input.userId } : {}),
     name: input.name.trim(),
     phone: normalizePhone(input.phone),
+    role: input.role ?? "member",
     ...(input.isCurrentUser ? { isCurrentUser: true } : {}),
     createdAt:
       input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
   };
+}
+
+export function isUserTripOwner(
+  trip: Trip | null,
+  members: readonly TripMember[],
+  user: AuthUser | null
+): boolean {
+  if (!trip || !user) return false;
+  if (trip.ownerUserId && trip.ownerUserId === user.id) {
+    return true;
+  }
+  const normalizedPhone = normalizePhone(user.phone);
+  const matched = members.find(
+    (m) =>
+      m.tripId === trip.id &&
+      (m.userId === user.id || normalizePhone(m.phone) === normalizedPhone)
+  );
+  return matched?.role === "owner";
+}
+
+export function canUserEditExpense(
+  expense: ExpenseItem,
+  isOwner: boolean,
+  currentMember: TripMember | null,
+  user: AuthUser | null
+): boolean {
+  if (isOwner) return true;
+  if (user && expense.createdByUserId && expense.createdByUserId === user.id) {
+    return true;
+  }
+  if (
+    currentMember &&
+    expense.paidByMemberId &&
+    expense.paidByMemberId === currentMember.id
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function getTripMembers(
@@ -388,6 +435,7 @@ export function createExpenseRecord(
       : amount;
   const trimmedNote = input.note?.trim();
   const trimmedPaidBy = input.paidByMemberId?.trim();
+  const trimmedCreatedBy = input.createdByUserId?.trim();
 
   return {
     id: input.id ?? defaults?.id ?? generateEntityId("exp"),
@@ -400,6 +448,7 @@ export function createExpenseRecord(
     ...(input.dayNumber !== undefined ? { dayNumber: input.dayNumber } : {}),
     ...(trimmedNote ? { note: trimmedNote } : {}),
     ...(trimmedPaidBy ? { paidByMemberId: trimmedPaidBy } : {}),
+    ...(trimmedCreatedBy ? { createdByUserId: trimmedCreatedBy } : {}),
     createdAt:
       input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
   };

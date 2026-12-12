@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
+import { getSessionUserFromCookies } from "@/lib/auth-session";
 import { lookupUserByPhoneInDatabase } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
+    const sessionUser = await getSessionUserFromCookies();
+    if (!sessionUser) {
+      return NextResponse.json(
+        { ok: false, error: "Vui lòng đăng nhập để tra cứu thành viên." },
+        { status: 401 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const phone = searchParams.get("phone") ?? "";
 

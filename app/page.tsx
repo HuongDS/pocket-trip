@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Crown,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -20,7 +21,6 @@ import {
   ReceiptText,
   RotateCcw,
   ShieldCheck,
-  Upload,
   UserCheck,
   UserPlus,
   Users,
@@ -58,7 +58,11 @@ import {
   formatTime24h,
   formatVND,
 } from "@/lib/format";
-import { buildGoogleMapsUrl, getTripDays } from "@/lib/store";
+import {
+  buildGoogleMapsUrl,
+  canUserEditExpense,
+  getTripDays,
+} from "@/lib/store";
 import { cn } from "@/lib/utils";
 import type {
   ExpenseCategory,
@@ -105,6 +109,7 @@ export default function HomePage() {
     activeTrip,
     activeMembers,
     currentMember,
+    isActiveTripOwner,
     activeItinerary,
     activePlaces,
     activeExpenses,
@@ -114,8 +119,9 @@ export default function HomePage() {
     addTrip,
     updateTrip,
     deleteTrip,
-    addMember,
+    inviteMemberByPhone,
     removeMember,
+    leaveTrip,
     addItineraryItem,
     updateItineraryItem,
     deleteItineraryItem,
@@ -127,7 +133,6 @@ export default function HomePage() {
     addExpense,
     updateExpense,
     deleteExpense,
-    importStoreData,
     isHydrated,
     isSyncing,
     syncWithDatabase,
@@ -177,8 +182,6 @@ export default function HomePage() {
   const [selectedExpensePayer, setSelectedExpensePayer] = React.useState<
     string | "all"
   >("all");
-
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const tripDays = React.useMemo(
     () => getTripDays(activeTrip, activeItinerary),
@@ -335,21 +338,44 @@ export default function HomePage() {
   };
 
   const handleOpenEditTrip = () => {
+    if (!activeTrip) return;
+    if (!isActiveTripOwner) {
+      toast.info("Chỉ Trưởng nhóm mới có quyền chỉnh sửa chuyến đi.");
+      return;
+    }
     setEditingTripMode(true);
     setTripSheetOpen(true);
   };
 
   const handleOpenQuickAddExpense = () => {
+    if (!activeTrip) {
+      toast.info(
+        "Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới trước."
+      );
+      return;
+    }
     setEditingExpense(null);
     setQuickExpenseOpen(true);
   };
 
   const handleOpenEditExpense = (expense: ExpenseItem) => {
+    if (!canUserEditExpense(expense, isActiveTripOwner, currentMember, authUser)) {
+      toast.info(
+        "Chỉ Trưởng nhóm hoặc người tạo / người chi khoản này mới được sửa."
+      );
+      return;
+    }
     setEditingExpense(expense);
     setQuickExpenseOpen(true);
   };
 
   const handleOpenAddItinerary = () => {
+    if (!activeTrip) {
+      toast.info(
+        "Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới trước."
+      );
+      return;
+    }
     setEditingItineraryItem(null);
     setItinerarySheetOpen(true);
   };
@@ -360,6 +386,12 @@ export default function HomePage() {
   };
 
   const handleOpenAddPlace = () => {
+    if (!activeTrip) {
+      toast.info(
+        "Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới trước."
+      );
+      return;
+    }
     setEditingPlace(null);
     setPlaceSheetOpen(true);
   };
@@ -367,25 +399,6 @@ export default function HomePage() {
   const handleOpenEditPlace = (place: PlaceItem) => {
     setEditingPlace(place);
     setPlaceSheetOpen(true);
-  };
-
-  const handleImportFileChange = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const res = importStoreData(text);
-      if (res.ok) {
-        toast.success(res.message);
-      } else {
-        toast.error(res.message);
-      }
-    } catch {
-      toast.error("Không thể đọc file sao lưu.");
-    }
   };
 
   if (!isHydrated) {
@@ -413,6 +426,54 @@ export default function HomePage() {
 
       <main className="flex-1 space-y-4 px-4 pt-4 pb-44 tabular-nums">
         {activeTab === "overview" ? (
+          !activeTrip ? (
+            <section
+              aria-labelledby="empty-trip-heading"
+              className="space-y-4 rounded-2xl border border-border bg-card p-5 text-center shadow-xs"
+            >
+              <div className="mx-auto inline-flex size-12 items-center justify-center rounded-2xl bg-accent text-primary">
+                <Users className="size-6" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="empty-trip-heading"
+                  className="text-base font-bold text-foreground"
+                >
+                  Xin chào, {authUser.name}!
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  Bạn chưa tham gia chuyến đi nào. Hãy tự tạo chuyến đi mới để
+                  làm <strong className="text-foreground">Trưởng nhóm</strong>,
+                  hoặc gửi số điện thoại của bạn cho Trưởng nhóm để được mời vào
+                  nhóm.
+                </p>
+              </div>
+              <div className="rounded-xl bg-secondary/70 px-3 py-2.5 text-xs tabular-nums">
+                <span className="text-muted-foreground">Số điện thoại của bạn: </span>
+                <strong className="font-semibold text-foreground">
+                  {authUser.phone}
+                </strong>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleOpenCreateTrip}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Tạo chuyến đi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthSheetOpen(true)}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <LogIn className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span>Tài khoản</span>
+                </button>
+              </div>
+            </section>
+          ) : (
           <>
             <section
               aria-labelledby="budget-hero-heading"
@@ -486,11 +547,10 @@ export default function HomePage() {
                     <span>Nhóm chuyến đi ({activeMembers.length})</span>
                   </h2>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
-                    {currentMember
-                      ? `Người tạo mặc định: ${currentMember.name} (${currentMember.phone})`
-                      : authUser
-                        ? `Đang đăng nhập: ${authUser.name} (${authUser.phone})`
-                        : "Chưa có thành viên nào trong nhóm"}
+                    Vai trò của bạn:{" "}
+                    <strong className="text-foreground">
+                      {isActiveTripOwner ? "Trưởng nhóm" : "Thành viên"}
+                    </strong>
                   </p>
                 </div>
 
@@ -504,31 +564,38 @@ export default function HomePage() {
                       className="size-3.5 shrink-0 text-primary"
                       aria-hidden="true"
                     />
-                    <span>{authUser ? "Tài khoản" : "Đăng nhập"}</span>
+                    <span>Tài khoản</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setGroupSheetOpen(true)}
                     className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
-                    <UserPlus
-                      className="size-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>Mời SĐT</span>
+                    {isActiveTripOwner ? (
+                      <>
+                        <UserPlus
+                          className="size-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Mời SĐT</span>
+                      </>
+                    ) : (
+                      <>
+                        <Users
+                          className="size-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Xem nhóm</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
 
               <div className="mt-3 space-y-2">
-                {activeMembers.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    Nhấn &quot;Mời SĐT&quot; để thêm bạn đồng hành vào nhóm
-                    chuyến đi.
-                  </p>
-                ) : null}
                 {activeMembers.map((member) => {
                   const isMe = member.id === currentMember?.id;
+                  const isMemberOwner = member.role === "owner";
                   const memberSpent = spentByMember.get(member.id) ?? 0;
                   return (
                     <div
@@ -541,10 +608,16 @@ export default function HomePage() {
                       )}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate font-semibold text-foreground">
                             {member.name}
                           </span>
+                          {isMemberOwner ? (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                              <Crown className="size-2.5" aria-hidden="true" />
+                              <span>Trưởng nhóm</span>
+                            </span>
+                          ) : null}
                           {isMe ? (
                             <span className="shrink-0 rounded-md bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
                               Bạn
@@ -584,6 +657,7 @@ export default function HomePage() {
                     {safeDateRange}
                   </p>
                 </div>
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleOpenCreateTrip}
@@ -592,7 +666,7 @@ export default function HomePage() {
                     <Plus className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Tạo mới</span>
                   </button>
-                  {activeTrip ? (
+                  {isActiveTripOwner ? (
                     <button
                       type="button"
                       onClick={handleOpenEditTrip}
@@ -606,6 +680,7 @@ export default function HomePage() {
                       <span>Sửa</span>
                     </button>
                   ) : null}
+                </div>
               </div>
 
               <div className="mt-3 grid grid-cols-3 gap-2 text-center">
@@ -658,6 +733,7 @@ export default function HomePage() {
               </div>
             </section>
           </>
+          )
         ) : null}
 
         {activeTab === "itinerary" ? (
@@ -1134,11 +1210,23 @@ export default function HomePage() {
                     onClick={() => setGroupSheetOpen(true)}
                     className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-border bg-secondary px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
-                    <UserPlus
-                      className="size-3.5 shrink-0 text-primary"
-                      aria-hidden="true"
-                    />
-                    <span>Mời SĐT</span>
+                    {isActiveTripOwner ? (
+                      <>
+                        <UserPlus
+                          className="size-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>Mời SĐT</span>
+                      </>
+                    ) : (
+                      <>
+                        <Users
+                          className="size-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>Xem nhóm</span>
+                      </>
+                    )}
                   </button>
                 </div>
 
@@ -1300,14 +1388,21 @@ export default function HomePage() {
                         <p className="text-sm font-bold text-foreground tabular-nums">
                           {formatVND(expense.amountInBase)}
                         </p>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditExpense(expense)}
-                          aria-label={`Chỉnh sửa khoản chi ${expense.note || EXPENSE_CATEGORY_LABELS[expense.category]}`}
-                          className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                        >
-                          <Pencil className="size-3.5" aria-hidden="true" />
-                        </button>
+                        {canUserEditExpense(
+                          expense,
+                          isActiveTripOwner,
+                          currentMember,
+                          authUser
+                        ) ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditExpense(expense)}
+                            aria-label={`Chỉnh sửa khoản chi ${expense.note || EXPENSE_CATEGORY_LABELS[expense.category]}`}
+                            className="touch-target inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border bg-secondary text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <Pencil className="size-3.5" aria-hidden="true" />
+                          </button>
+                        ) : null}
                       </div>
                     </article>
                   );
@@ -1479,24 +1574,6 @@ export default function HomePage() {
                     <span>Xuất Lịch trình (.CSV)</span>
                   </button>
                 </div>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleImportFileChange}
-                  className="sr-only"
-                  aria-label="Chọn file JSON sao lưu"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="touch-target inline-flex min-h-[48px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  <Upload className="size-4 shrink-0" aria-hidden="true" />
-                  <span>Nhập file sao lưu (.JSON)</span>
-                </button>
               </div>
             </div>
           </section>
@@ -1531,16 +1608,22 @@ export default function HomePage() {
         onOpenChange={setGroupSheetOpen}
         members={activeMembers}
         currentMemberId={currentMember?.id ?? ""}
+        isOwner={isActiveTripOwner}
         expenses={activeExpenses}
-        onInviteMember={addMember}
+        onInviteByPhone={inviteMemberByPhone}
         onRemoveMember={removeMember}
+        onLeaveTrip={
+          activeTrip && !isActiveTripOwner
+            ? () => leaveTrip(activeTrip.id)
+            : undefined
+        }
       />
 
       <NewTripSheet
         open={tripSheetOpen}
         onOpenChange={setTripSheetOpen}
         editingTrip={editingTripMode ? activeTrip : null}
-        canDelete={state.trips.length > 0}
+        canDelete={isActiveTripOwner && state.trips.length > 0}
         onCreateTrip={addTrip}
         onUpdateTrip={updateTrip}
         onDeleteTrip={deleteTrip}

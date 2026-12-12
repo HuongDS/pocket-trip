@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { attachSessionCookie } from "@/lib/auth-session";
 import { loginUserFromDatabase } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -21,10 +22,12 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       ok: true,
       user: result.user,
     });
+    attachSessionCookie(response, result.user);
+    return response;
   } catch (error) {
     console.error("POST /api/auth/login error:", error);
     return NextResponse.json(
