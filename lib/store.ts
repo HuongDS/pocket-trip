@@ -8,6 +8,7 @@ import type {
   PlaceItem,
   PlaceStatus,
   PocketTripStoreData,
+  TrendItem,
   Trip,
   TripMember,
   TripMemberRole,
@@ -127,6 +128,26 @@ export interface UpdateExpenseInput {
   paidByMemberId?: string;
 }
 
+export interface NewTrendInput {
+  id?: string;
+  tripId?: string;
+  title: string;
+  tiktokUrl: string;
+  description?: string;
+  dayNumber?: number;
+  isDone?: boolean;
+  createdByUserId?: string;
+  createdAt?: string;
+}
+
+export interface UpdateTrendInput {
+  title?: string;
+  tiktokUrl?: string;
+  description?: string;
+  dayNumber?: number | null;
+  isDone?: boolean;
+}
+
 export type PocketTripAction =
   | { type: "HYDRATE"; payload: PocketTripStoreData }
   | { type: "SET_ACTIVE_TRIP"; payload: { tripId: string } }
@@ -166,6 +187,13 @@ export type PocketTripAction =
       payload: { id: string; updates: UpdateExpenseInput };
     }
   | { type: "DELETE_EXPENSE"; payload: { id: string } }
+  | { type: "ADD_TREND"; payload: TrendItem }
+  | {
+      type: "UPDATE_TREND";
+      payload: { id: string; updates: UpdateTrendInput };
+    }
+  | { type: "DELETE_TREND"; payload: { id: string } }
+  | { type: "TOGGLE_TREND_DONE"; payload: { id: string } }
   | { type: "RESET_SEED"; payload?: PocketTripStoreData };
 
 export function generateEntityId(prefix: string): string {
@@ -736,6 +764,52 @@ export function deleteExpenseAction(id: string): PocketTripAction {
   return { type: "DELETE_EXPENSE", payload: { id } };
 }
 
+export function createTrendRecord(
+  input: NewTrendInput & { tripId: string },
+  defaults?: { id?: string; createdAt?: string }
+): TrendItem {
+  const trimmedDesc = input.description?.trim();
+  const trimmedCreatedBy = input.createdByUserId?.trim();
+  const validDayNumber =
+    typeof input.dayNumber === "number" &&
+    Number.isFinite(input.dayNumber) &&
+    input.dayNumber >= 1
+      ? Math.round(input.dayNumber)
+      : undefined;
+
+  return {
+    id: input.id ?? defaults?.id ?? generateEntityId("trend"),
+    tripId: input.tripId,
+    title: input.title.trim(),
+    tiktokUrl: input.tiktokUrl.trim(),
+    ...(trimmedDesc ? { description: trimmedDesc } : {}),
+    ...(validDayNumber !== undefined ? { dayNumber: validDayNumber } : {}),
+    isDone: Boolean(input.isDone),
+    ...(trimmedCreatedBy ? { createdByUserId: trimmedCreatedBy } : {}),
+    createdAt:
+      input.createdAt ?? defaults?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export function addTrendAction(trend: TrendItem): PocketTripAction {
+  return { type: "ADD_TREND", payload: trend };
+}
+
+export function updateTrendAction(
+  id: string,
+  updates: UpdateTrendInput
+): PocketTripAction {
+  return { type: "UPDATE_TREND", payload: { id, updates } };
+}
+
+export function deleteTrendAction(id: string): PocketTripAction {
+  return { type: "DELETE_TREND", payload: { id } };
+}
+
+export function toggleTrendDoneAction(id: string): PocketTripAction {
+  return { type: "TOGGLE_TREND_DONE", payload: { id } };
+}
+
 export function resetSeedAction(
   payload?: PocketTripStoreData
 ): PocketTripAction {
@@ -847,6 +921,9 @@ export function pocketTripReducer(
         ),
         places: state.places.filter((p) => p.tripId !== targetId),
         expenses: state.expenses.filter((e) => e.tripId !== targetId),
+        ...(state.trends
+          ? { trends: state.trends.filter((tr) => tr.tripId !== targetId) }
+          : {}),
         ...(state.members
           ? { members: state.members.filter((m) => m.tripId !== targetId) }
           : {}),
@@ -1199,6 +1276,67 @@ export function pocketTripReducer(
         ...state,
         expenses: state.expenses.filter(
           (expense) => expense.id !== action.payload.id
+        ),
+      };
+    }
+
+    case "ADD_TREND": {
+      const existing = state.trends ?? [];
+      return {
+        ...state,
+        trends: [action.payload, ...existing],
+      };
+    }
+
+    case "UPDATE_TREND": {
+      const { id, updates } = action.payload;
+      const existing = state.trends ?? [];
+      return {
+        ...state,
+        trends: existing.map((trend) => {
+          if (trend.id !== id) return trend;
+          const nextDayNumber =
+            updates.dayNumber === null
+              ? undefined
+              : updates.dayNumber !== undefined && updates.dayNumber >= 1
+                ? Math.round(updates.dayNumber)
+                : trend.dayNumber;
+          return {
+            ...trend,
+            ...(updates.title !== undefined
+              ? { title: updates.title.trim() }
+              : {}),
+            ...(updates.tiktokUrl !== undefined
+              ? { tiktokUrl: updates.tiktokUrl.trim() }
+              : {}),
+            ...(updates.description !== undefined
+              ? { description: updates.description.trim() || undefined }
+              : {}),
+            dayNumber: nextDayNumber,
+            ...(updates.isDone !== undefined
+              ? { isDone: Boolean(updates.isDone) }
+              : {}),
+          };
+        }),
+      };
+    }
+
+    case "DELETE_TREND": {
+      const existing = state.trends ?? [];
+      return {
+        ...state,
+        trends: existing.filter((trend) => trend.id !== action.payload.id),
+      };
+    }
+
+    case "TOGGLE_TREND_DONE": {
+      const existing = state.trends ?? [];
+      return {
+        ...state,
+        trends: existing.map((trend) =>
+          trend.id === action.payload.id
+            ? { ...trend, isDone: !trend.isDone }
+            : trend
         ),
       };
     }

@@ -6,6 +6,7 @@ import {
   normalizePhone,
   resolveDateForTripDay,
   type UpdatePlaceInput,
+  type UpdateTrendInput,
 } from "@/lib/store";
 import type {
   AuthUser,
@@ -16,6 +17,7 @@ import type {
   PlaceItem,
   PlaceStatus,
   PocketTripStoreData,
+  TrendItem,
   Trip,
   TripMember,
   TripMemberRole,
@@ -194,6 +196,19 @@ export async function ensureDatabaseSchema(): Promise<void> {
 
         ALTER TABLE pockettrip_expenses
           ADD COLUMN IF NOT EXISTS created_by_user_id TEXT;
+
+        CREATE TABLE IF NOT EXISTS pockettrip_trends (
+          id TEXT PRIMARY KEY,
+          trip_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          tiktok_url TEXT NOT NULL,
+          description TEXT,
+          day_number INTEGER,
+          is_done BOOLEAN NOT NULL DEFAULT FALSE,
+          created_by_user_id TEXT,
+          created_at TEXT NOT NULL,
+          sort_index INTEGER NOT NULL DEFAULT 0
+        );
       `);
 
       // Non-destructive backfill for existing records (preserves all existing rows!)
@@ -456,32 +471,39 @@ export async function loadUserStoreFromDatabase(user: AuthUser): Promise<{
 
   const allowedTripIds = tripsRes.rows.map((r) => String(r.id));
 
-  const [membersRes, itinRes, placesRes, expensesRes] = await Promise.all([
-    pool.query(
-      `SELECT * FROM pockettrip_members
-       WHERE trip_id = ANY($1::text[])
-       ORDER BY sort_index ASC, created_at ASC`,
-      [allowedTripIds]
-    ),
-    pool.query(
-      `SELECT * FROM pockettrip_itinerary_items
-       WHERE trip_id = ANY($1::text[])
-       ORDER BY day_number ASC, item_order ASC, start_time ASC`,
-      [allowedTripIds]
-    ),
-    pool.query(
-      `SELECT * FROM pockettrip_places
-       WHERE trip_id = ANY($1::text[])
-       ORDER BY sort_index ASC`,
-      [allowedTripIds]
-    ),
-    pool.query(
-      `SELECT * FROM pockettrip_expenses
-       WHERE trip_id = ANY($1::text[])
-       ORDER BY sort_index ASC, created_at DESC`,
-      [allowedTripIds]
-    ),
-  ]);
+  const [membersRes, itinRes, placesRes, expensesRes, trendsRes] =
+    await Promise.all([
+      pool.query(
+        `SELECT * FROM pockettrip_members
+         WHERE trip_id = ANY($1::text[])
+         ORDER BY sort_index ASC, created_at ASC`,
+        [allowedTripIds]
+      ),
+      pool.query(
+        `SELECT * FROM pockettrip_itinerary_items
+         WHERE trip_id = ANY($1::text[])
+         ORDER BY day_number ASC, item_order ASC, start_time ASC`,
+        [allowedTripIds]
+      ),
+      pool.query(
+        `SELECT * FROM pockettrip_places
+         WHERE trip_id = ANY($1::text[])
+         ORDER BY sort_index ASC`,
+        [allowedTripIds]
+      ),
+      pool.query(
+        `SELECT * FROM pockettrip_expenses
+         WHERE trip_id = ANY($1::text[])
+         ORDER BY sort_index ASC, created_at DESC`,
+        [allowedTripIds]
+      ),
+      pool.query(
+        `SELECT * FROM pockettrip_trends
+         WHERE trip_id = ANY($1::text[])
+         ORDER BY is_done ASC, sort_index ASC, created_at DESC`,
+        [allowedTripIds]
+      ),
+    ]);
 
   const trips: Trip[] = tripsRes.rows.map((row) => ({
     id: String(row.id),
@@ -570,6 +592,22 @@ export async function loadUserStoreFromDatabase(user: AuthUser): Promise<{
     createdAt: String(row.created_at),
   }));
 
+  const trends: TrendItem[] = trendsRes.rows.map((row) => ({
+    id: String(row.id),
+    tripId: String(row.trip_id),
+    title: String(row.title),
+    tiktokUrl: String(row.tiktok_url),
+    ...(row.description ? { description: String(row.description) } : {}),
+    ...(row.day_number !== null && row.day_number !== undefined
+      ? { dayNumber: Number(row.day_number) }
+      : {}),
+    isDone: Boolean(row.is_done),
+    ...(row.created_by_user_id
+      ? { createdByUserId: String(row.created_by_user_id) }
+      : {}),
+    createdAt: String(row.created_at),
+  }));
+
   const currentMemberIdByTrip: Record<string, string> = {};
   for (const m of members) {
     if (m.isCurrentUser) {
@@ -585,6 +623,7 @@ export async function loadUserStoreFromDatabase(user: AuthUser): Promise<{
       itineraryItems,
       places,
       expenses,
+      trends,
       members,
       currentMemberIdByTrip,
     },
@@ -875,6 +914,26 @@ export type AuthorizedMutationPayload =
       type: "DELETE_EXPENSE";
       tripId: string;
       id: string;
+    }
+  | {
+      type: "ADD_TREND";
+      trend: TrendItem;
+    }
+  | {
+      type: "UPDATE_TREND";
+      tripId: string;
+      id: string;
+      updates: UpdateTrendInput;
+    }
+  | {
+      type: "DELETE_TREND";
+      tripId: string;
+      id: string;
+    }
+  | {
+      type: "TOGGLE_TREND_DONE";
+      tripId: string;
+      id: string;
     };
 
 export type MutationResult =
@@ -987,6 +1046,10 @@ export async function executeAuthorizedMutation(
           };
         }
 
+        await client.query(
+          `DELETE FROM pockettrip_trends WHERE trip_id = $1`,
+          [payload.tripId]
+        );
         await client.query(
           `DELETE FROM pockettrip_expenses WHERE trip_id = $1`,
           [payload.tripId]
@@ -1608,6 +1671,123 @@ export async function executeAuthorizedMutation(
 
         await client.query(
           `DELETE FROM pockettrip_expenses WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        break;
+      }
+
+      case "ADD_TREND": {
+        const access = await getTripAccess(client, payload.trend.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền thêm trend cho chuyến đi này.",
+            status: 403,
+          };
+        }
+        const tr = payload.trend;
+        const validDay =
+          typeof tr.dayNumber === "number" && tr.dayNumber >= 1
+            ? Math.round(tr.dayNumber)
+            : null;
+
+        await client.query(
+          `INSERT INTO pockettrip_trends
+            (id, trip_id, title, tiktok_url, description, day_number, is_done, created_by_user_id, created_at, sort_index)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0)`,
+          [
+            tr.id,
+            tr.tripId,
+            tr.title.trim(),
+            tr.tiktokUrl.trim(),
+            tr.description?.trim() || null,
+            validDay,
+            Boolean(tr.isDone),
+            user.id,
+            tr.createdAt || new Date().toISOString(),
+          ]
+        );
+        break;
+      }
+
+      case "UPDATE_TREND": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền chỉnh sửa trend của chuyến đi này.",
+            status: 403,
+          };
+        }
+        const curRes = await client.query(
+          `SELECT * FROM pockettrip_trends WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        if (curRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return { ok: false, error: "Không tìm thấy trend.", status: 404 };
+        }
+        const cur = curRes.rows[0];
+        const u = payload.updates;
+        const nextDay =
+          u.dayNumber === null
+            ? null
+            : u.dayNumber !== undefined && u.dayNumber >= 1
+              ? Math.round(u.dayNumber)
+              : cur.day_number !== null && cur.day_number !== undefined
+                ? Number(cur.day_number)
+                : null;
+
+        await client.query(
+          `UPDATE pockettrip_trends
+           SET title = $1, tiktok_url = $2, description = $3, day_number = $4, is_done = $5
+           WHERE id = $6 AND trip_id = $7`,
+          [
+            u.title !== undefined ? u.title.trim() : cur.title,
+            u.tiktokUrl !== undefined ? u.tiktokUrl.trim() : cur.tiktok_url,
+            u.description !== undefined
+              ? u.description.trim() || null
+              : cur.description,
+            nextDay,
+            u.isDone !== undefined ? Boolean(u.isDone) : cur.is_done,
+            payload.id,
+            payload.tripId,
+          ]
+        );
+        break;
+      }
+
+      case "DELETE_TREND": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền xóa trend của chuyến đi này.",
+            status: 403,
+          };
+        }
+        await client.query(
+          `DELETE FROM pockettrip_trends WHERE id = $1 AND trip_id = $2`,
+          [payload.id, payload.tripId]
+        );
+        break;
+      }
+
+      case "TOGGLE_TREND_DONE": {
+        const access = await getTripAccess(client, payload.tripId, user);
+        if (!access || !access.isMember) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            error: "Bạn không có quyền cập nhật trạng thái trend này.",
+            status: 403,
+          };
+        }
+        await client.query(
+          `UPDATE pockettrip_trends SET is_done = NOT is_done WHERE id = $1 AND trip_id = $2`,
           [payload.id, payload.tripId]
         );
         break;

@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Circle,
+  Clapperboard,
   Clock,
   Crown,
   Download,
@@ -40,6 +41,10 @@ import {
   EXPENSE_CATEGORIES,
   QuickExpenseSheet,
 } from "@/components/sheets/quick-expense-sheet";
+import {
+  normalizeTikTokUrl,
+  TrendItemSheet,
+} from "@/components/sheets/trend-item-sheet";
 import { TripSwitcherSheet } from "@/components/sheets/trip-switcher-sheet";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -71,6 +76,7 @@ import type {
   PlaceCategory,
   PlaceItem,
   PlaceStatus,
+  TrendItem,
   TripMember,
 } from "@/types/pockettrip";
 
@@ -113,6 +119,7 @@ export default function HomePage() {
     activeItinerary,
     activePlaces,
     activeExpenses,
+    activeTrends,
     authenticateUser,
     logoutUser,
     setActiveTrip,
@@ -133,6 +140,10 @@ export default function HomePage() {
     addExpense,
     updateExpense,
     deleteExpense,
+    addTrend,
+    updateTrend,
+    deleteTrend,
+    toggleTrendDone,
     isHydrated,
     isSyncing,
     syncWithDatabase,
@@ -182,6 +193,15 @@ export default function HomePage() {
   const [selectedExpensePayer, setSelectedExpensePayer] = React.useState<
     string | "all"
   >("all");
+
+  // Trend TikTok sheet & filter state
+  const [trendFilter, setTrendFilter] = React.useState<
+    "all" | "pending" | "done"
+  >("all");
+  const [trendSheetOpen, setTrendSheetOpen] = React.useState(false);
+  const [editingTrend, setEditingTrend] = React.useState<TrendItem | null>(
+    null
+  );
 
   const tripDays = React.useMemo(
     () => getTripDays(activeTrip, activeItinerary),
@@ -234,6 +254,7 @@ export default function HomePage() {
       setSelectedItineraryDay("all");
       setSelectedExpenseDay("all");
       setSelectedExpensePayer("all");
+      setTrendFilter("all");
       setActiveTrip(tripId);
     },
     [setActiveTrip]
@@ -321,6 +342,21 @@ export default function HomePage() {
     resolveExpensePayer,
   ]);
 
+  const filteredTrends = React.useMemo(() => {
+    if (trendFilter === "pending") {
+      return activeTrends.filter((trend) => !trend.isDone);
+    }
+    if (trendFilter === "done") {
+      return activeTrends.filter((trend) => trend.isDone);
+    }
+    return activeTrends;
+  }, [activeTrends, trendFilter]);
+
+  const completedTrendsCount = React.useMemo(
+    () => activeTrends.filter((trend) => trend.isDone).length,
+    [activeTrends]
+  );
+
   const safeDateRange = React.useMemo(() => {
     if (!activeTrip) return "Chưa chọn ngày";
     const formatted = formatDateRangeVN(
@@ -399,6 +435,22 @@ export default function HomePage() {
   const handleOpenEditPlace = (place: PlaceItem) => {
     setEditingPlace(place);
     setPlaceSheetOpen(true);
+  };
+
+  const handleOpenAddTrend = () => {
+    if (!activeTrip) {
+      toast.info(
+        "Bạn chưa tham gia chuyến đi nào. Hãy tạo chuyến đi mới trước."
+      );
+      return;
+    }
+    setEditingTrend(null);
+    setTrendSheetOpen(true);
+  };
+
+  const handleOpenEditTrend = (trend: TrendItem) => {
+    setEditingTrend(trend);
+    setTrendSheetOpen(true);
   };
 
   if (!isHydrated) {
@@ -683,29 +735,37 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
-                  <p className="text-lg font-bold text-foreground tabular-nums">
+              <div className="mt-3 grid grid-cols-4 gap-1.5 text-center">
+                <div className="rounded-xl border border-border bg-secondary/40 p-2">
+                  <p className="text-base font-bold text-foreground tabular-nums">
                     {activeItinerary.length}
                   </p>
-                  <p className="text-xs font-medium text-muted-foreground">
+                  <p className="text-[11px] font-medium text-muted-foreground">
                     Hoạt động
                   </p>
                 </div>
-                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
-                  <p className="text-lg font-bold text-foreground tabular-nums">
+                <div className="rounded-xl border border-border bg-secondary/40 p-2">
+                  <p className="text-base font-bold text-foreground tabular-nums">
                     {activePlaces.length}
                   </p>
-                  <p className="text-xs font-medium text-muted-foreground">
+                  <p className="text-[11px] font-medium text-muted-foreground">
                     Địa điểm
                   </p>
                 </div>
-                <div className="rounded-xl border border-border bg-secondary/40 p-2.5">
-                  <p className="text-lg font-bold text-foreground tabular-nums">
+                <div className="rounded-xl border border-border bg-secondary/40 p-2">
+                  <p className="text-base font-bold text-foreground tabular-nums">
                     {activeExpenses.length}
                   </p>
-                  <p className="text-xs font-medium text-muted-foreground">
+                  <p className="text-[11px] font-medium text-muted-foreground">
                     Khoản chi
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-secondary/40 p-2">
+                  <p className="text-base font-bold text-foreground tabular-nums">
+                    {activeTrends.length}
+                  </p>
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    Trend
                   </p>
                 </div>
               </div>
@@ -731,6 +791,181 @@ export default function HomePage() {
                   <span>Xem lịch trình</span>
                 </button>
               </div>
+            </section>
+
+            <section
+              aria-labelledby="trip-trends-heading"
+              className="rounded-2xl border border-border bg-card p-4 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2
+                    id="trip-trends-heading"
+                    className="flex items-center gap-1.5 text-sm font-semibold text-foreground"
+                  >
+                    <Clapperboard
+                      className="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span>Trend TikTok cần quay</span>
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                    {activeTrends.length > 0
+                      ? `Đã quay ${completedTrendsCount}/${activeTrends.length} trend`
+                      : "Lưu link clip TikTok & mô tả để không bỏ sót"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenAddTrend}
+                  className="touch-target inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Thêm Trend</span>
+                </button>
+              </div>
+
+              {activeTrends.length > 0 ? (
+                <div
+                  role="tablist"
+                  aria-label="Lọc trạng thái trend TikTok"
+                  className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-secondary/70 p-1"
+                >
+                  {(
+                    [
+                      { key: "all", label: `Tất cả (${activeTrends.length})` },
+                      {
+                        key: "pending",
+                        label: `Chưa quay (${activeTrends.length - completedTrendsCount})`,
+                      },
+                      {
+                        key: "done",
+                        label: `Đã quay (${completedTrendsCount})`,
+                      },
+                    ] as const
+                  ).map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={trendFilter === option.key}
+                      onClick={() => setTrendFilter(option.key)}
+                      className={cn(
+                        "min-h-[36px] rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors tabular-nums",
+                        trendFilter === option.key
+                          ? "bg-card text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {filteredTrends.length === 0 ? (
+                <div className="mt-3 rounded-xl border border-dashed border-border bg-secondary/30 p-4 text-center">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {activeTrends.length === 0
+                      ? "Chưa có trend nào được lưu. Bấm “Thêm Trend” để lưu link TikTok và ghi chú cách quay!"
+                      : "Không có trend nào trong mục này."}
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-3 space-y-2.5">
+                  {filteredTrends.map((trend) => {
+                    const href = normalizeTikTokUrl(trend.tiktokUrl);
+                    return (
+                      <article
+                        key={trend.id}
+                        className={cn(
+                          "rounded-xl border p-3 transition-colors",
+                          trend.isDone
+                            ? "border-border bg-secondary/35 opacity-80"
+                            : "border-border bg-background"
+                        )}
+                      >
+                        <div className="flex items-start gap-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleTrendDone(trend.id)}
+                            aria-label={
+                              trend.isDone
+                                ? `Đánh dấu chưa quay: ${trend.title}`
+                                : `Đánh dấu đã quay: ${trend.title}`
+                            }
+                            className="touch-target -ml-1.5 -mt-1 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-primary transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            {trend.isDone ? (
+                              <CheckCircle2
+                                className="size-5 text-primary"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Circle
+                                className="size-5 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3
+                                className={cn(
+                                  "text-sm font-semibold leading-snug text-foreground",
+                                  trend.isDone &&
+                                    "text-muted-foreground line-through"
+                                )}
+                              >
+                                {trend.title}
+                              </h3>
+                              {trend.dayNumber ? (
+                                <span className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-[11px] font-semibold text-accent-foreground tabular-nums">
+                                  Ngày {trend.dayNumber}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {trend.description ? (
+                              <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
+                                {trend.description}
+                              </p>
+                            ) : null}
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="touch-target inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                              >
+                                <ExternalLink
+                                  className="size-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>Mở clip TikTok</span>
+                              </a>
+
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditTrend(trend)}
+                                className="touch-target inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                              >
+                                <Pencil
+                                  className="size-3 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>Sửa</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </>
           )
@@ -1679,6 +1914,16 @@ export default function HomePage() {
         onAdd={addPlace}
         onUpdate={updatePlace}
         onDelete={deletePlace}
+      />
+
+      <TrendItemSheet
+        open={trendSheetOpen}
+        onOpenChange={setTrendSheetOpen}
+        editingTrend={editingTrend}
+        tripDays={tripDays}
+        onAdd={addTrend}
+        onUpdate={updateTrend}
+        onDelete={deleteTrend}
       />
     </MobileShell>
   );

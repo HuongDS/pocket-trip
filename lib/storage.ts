@@ -6,6 +6,7 @@ import type {
   PlaceItem,
   PlaceStatus,
   PocketTripStoreData,
+  TrendItem,
   Trip,
   TripMember,
 } from "@/types/pockettrip";
@@ -143,6 +144,20 @@ export function isValidExpenseItem(value: unknown): value is ExpenseItem {
   );
 }
 
+export function isValidTrendItem(value: unknown): value is TrendItem {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.tripId) &&
+    typeof value.title === "string" &&
+    typeof value.tiktokUrl === "string" &&
+    typeof value.isDone === "boolean" &&
+    typeof value.createdAt === "string"
+  );
+}
+
 export function validateStoreData(
   raw: unknown
 ): { data: PocketTripStoreData; hadDanglingActiveTrip: boolean } | null {
@@ -180,6 +195,13 @@ export function validateStoreData(
     return null;
   }
 
+  if (
+    raw.trends !== undefined &&
+    (!Array.isArray(raw.trends) || !raw.trends.every(isValidTrendItem))
+  ) {
+    return null;
+  }
+
   const trips = raw.trips as Trip[];
   if (trips.length === 0) {
     return {
@@ -190,6 +212,7 @@ export function validateStoreData(
         itineraryItems: raw.itineraryItems,
         places: raw.places,
         expenses: raw.expenses,
+        ...(Array.isArray(raw.trends) ? { trends: raw.trends } : {}),
         ...(Array.isArray(raw.members) ? { members: raw.members } : {}),
         currentMemberIdByTrip: {},
       },
@@ -223,6 +246,7 @@ export function validateStoreData(
       itineraryItems: raw.itineraryItems,
       places: raw.places,
       expenses: raw.expenses,
+      ...(Array.isArray(raw.trends) ? { trends: raw.trends } : {}),
       ...(Array.isArray(raw.members) ? { members: raw.members } : {}),
       ...(currentMemberMap ? { currentMemberIdByTrip: currentMemberMap } : {}),
     },

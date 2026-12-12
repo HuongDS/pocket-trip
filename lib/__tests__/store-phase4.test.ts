@@ -10,16 +10,19 @@ import {
   addItineraryItemAction,
   addMemberAction,
   addPlaceAction,
+  addTrendAction,
   addTripAction,
   buildGoogleMapsUrl,
   createExpenseRecord,
   createItineraryRecord,
   createMemberRecord,
   createPlaceRecord,
+  createTrendRecord,
   createTripRecord,
   deleteExpenseAction,
   deleteItineraryItemAction,
   deletePlaceAction,
+  deleteTrendAction,
   deleteTripAction,
   getCurrentTripMember,
   getTripDays,
@@ -29,9 +32,11 @@ import {
   removeMemberAction,
   setCurrentMemberAction,
   toggleItineraryDoneAction,
+  toggleTrendDoneAction,
   updateExpenseAction,
   updateItineraryItemAction,
   updatePlaceAction,
+  updateTrendAction,
   updateTripAction,
 } from "@/lib/store";
 
@@ -350,5 +355,62 @@ describe("Phase 4 Store CRUD, Group Members, Helpers & Export", () => {
 
     state = pocketTripReducer(state, deleteExpenseAction(exp.id));
     expect(state.expenses.some((e) => e.id === exp.id)).toBe(false);
+  });
+
+  it("handles TikTok trend CRUD, completion toggle, and trip deletion cascade", () => {
+    let state = createEmptyStoreData();
+    const trip = createTripRecord({
+      id: "trip-trend",
+      title: "Đà Lạt 2026",
+      destination: "Đà Lạt",
+      startDate: "2026-12-10",
+      endDate: "2026-12-12",
+      totalBudget: 4_000_000,
+    });
+    state = pocketTripReducer(state, addTripAction(trip));
+
+    const trend1 = createTrendRecord({
+      tripId: trip.id,
+      title: "  Biến hình săn mây Cầu Đất  ",
+      tiktokUrl: "https://vt.tiktok.com/ZSY123456/",
+      description: "Quay góc 0.5x lúc 6h sáng, mặc áo len trắng",
+      dayNumber: 1,
+    });
+    expect(trend1.title).toBe("Biến hình săn mây Cầu Đất");
+    expect(trend1.isDone).toBe(false);
+
+    state = pocketTripReducer(state, addTrendAction(trend1));
+    expect(state.trends).toHaveLength(1);
+
+    state = pocketTripReducer(state, toggleTrendDoneAction(trend1.id));
+    expect(state.trends?.[0].isDone).toBe(true);
+
+    state = pocketTripReducer(
+      state,
+      updateTrendAction(trend1.id, {
+        title: "Biến hình đồi chè Cầu Đất",
+        dayNumber: 2,
+        description: "Thêm cảnh cầm ly cà phê nóng",
+      })
+    );
+    expect(state.trends?.[0].title).toBe("Biến hình đồi chè Cầu Đất");
+    expect(state.trends?.[0].dayNumber).toBe(2);
+    expect(state.trends?.[0].description).toBe("Thêm cảnh cầm ly cà phê nóng");
+
+    const trend2 = createTrendRecord({
+      tripId: trip.id,
+      title: "Trend đi chợ đêm",
+      tiktokUrl: "https://www.tiktok.com/@demo/video/123456",
+    });
+    state = pocketTripReducer(state, addTrendAction(trend2));
+    expect(state.trends).toHaveLength(2);
+
+    state = pocketTripReducer(state, deleteTrendAction(trend1.id));
+    expect(state.trends).toHaveLength(1);
+    expect(state.trends?.[0].id).toBe(trend2.id);
+
+    // Deleting the trip cascades and deletes its trends
+    state = pocketTripReducer(state, deleteTripAction(trip.id));
+    expect(state.trends).toHaveLength(0);
   });
 });

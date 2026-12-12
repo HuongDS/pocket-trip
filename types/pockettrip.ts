@@ -87,6 +87,18 @@ export interface ExpenseItem {
   createdAt: string;
 }
 
+export interface TrendItem {
+  id: string;
+  tripId: string;
+  title: string;
+  tiktokUrl: string;
+  description?: string;
+  dayNumber?: number;
+  isDone: boolean;
+  createdByUserId?: string;
+  createdAt: string;
+}
+
 export interface PocketTripStoreData {
   schemaVersion: 1;
   activeTripId: string;
@@ -94,6 +106,7 @@ export interface PocketTripStoreData {
   itineraryItems: ItineraryItem[];
   places: PlaceItem[];
   expenses: ExpenseItem[];
+  trends?: TrendItem[];
   members?: TripMember[];
   currentMemberIdByTrip?: Record<string, string>;
 }

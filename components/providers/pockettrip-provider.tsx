@@ -25,15 +25,18 @@ import {
   addItineraryItemAction,
   addMemberAction,
   addPlaceAction,
+  addTrendAction,
   addTripAction,
   createExpenseRecord,
   createItineraryRecord,
   createMemberRecord,
   createPlaceRecord,
+  createTrendRecord,
   createTripRecord,
   deleteExpenseAction,
   deleteItineraryItemAction,
   deletePlaceAction,
+  deleteTrendAction,
   deleteTripAction,
   getCurrentTripMember,
   getTripMembers,
@@ -46,18 +49,22 @@ import {
   setActiveTripAction,
   setCurrentMemberAction,
   toggleItineraryDoneAction,
+  toggleTrendDoneAction,
   updateExpenseAction,
   updateItineraryItemAction,
   updatePlaceAction,
+  updateTrendAction,
   updateTripAction,
   type NewExpenseInput,
   type NewItineraryInput,
   type NewPlaceInput,
+  type NewTrendInput,
   type NewTripInput,
   type PocketTripAction,
   type UpdateExpenseInput,
   type UpdateItineraryInput,
   type UpdatePlaceInput,
+  type UpdateTrendInput,
   type UpdateTripInput,
 } from "@/lib/store";
 import type {
@@ -66,6 +73,7 @@ import type {
   ItineraryItem,
   PlaceItem,
   PocketTripStoreData,
+  TrendItem,
   Trip,
   TripMember,
   TripMemberRole,
@@ -89,6 +97,7 @@ export interface PocketTripContextValue {
   activeItinerary: ItineraryItem[];
   activePlaces: PlaceItem[];
   activeExpenses: ExpenseItem[];
+  activeTrends: TrendItem[];
   isHydrated: boolean;
   isSyncing: boolean;
   lastSyncedAt: string | null;
@@ -114,6 +123,10 @@ export interface PocketTripContextValue {
   addExpense: (input: NewExpenseInput) => ExpenseItem;
   updateExpense: (id: string, updates: UpdateExpenseInput) => void;
   deleteExpense: (id: string) => void;
+  addTrend: (input: NewTrendInput) => TrendItem;
+  updateTrend: (id: string, updates: UpdateTrendInput) => void;
+  deleteTrend: (id: string) => void;
+  toggleTrendDone: (id: string) => void;
   syncWithDatabase: () => Promise<boolean>;
 }
 
@@ -522,6 +535,21 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     [providerState.store.expenses, activeTripId]
   );
 
+  const activeTrends = useMemo(
+    () =>
+      (providerState.store.trends ?? [])
+        .filter((trend) => trend.tripId === activeTripId)
+        .sort((a, b) => {
+          if (a.isDone !== b.isDone) {
+            return a.isDone ? 1 : -1;
+          }
+          return String(b.createdAt ?? "").localeCompare(
+            String(a.createdAt ?? "")
+          );
+        }),
+    [providerState.store.trends, activeTripId]
+  );
+
   // IMPORTANT: Authenticate ONLY sets session & loads THIS user's trips. NEVER auto-adds user to any trip!
   const authenticateUser = useCallback(
     (user: AuthUser) => {
@@ -781,6 +809,55 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
     [activeTripId, sendAuthorizedMutation]
   );
 
+  const addTrend = useCallback(
+    (input: NewTrendInput): TrendItem => {
+      const trend = createTrendRecord({
+        ...input,
+        tripId: input.tripId ?? activeTripId,
+        createdByUserId: authUserRef.current?.id,
+      });
+      void sendAuthorizedMutation(
+        { type: "ADD_TREND", trend },
+        [addTrendAction(trend)]
+      );
+      return trend;
+    },
+    [activeTripId, sendAuthorizedMutation]
+  );
+
+  const updateTrend = useCallback(
+    (id: string, updates: UpdateTrendInput) => {
+      if (!activeTripId) return;
+      void sendAuthorizedMutation(
+        { type: "UPDATE_TREND", tripId: activeTripId, id, updates },
+        [updateTrendAction(id, updates)]
+      );
+    },
+    [activeTripId, sendAuthorizedMutation]
+  );
+
+  const deleteTrend = useCallback(
+    (id: string) => {
+      if (!activeTripId) return;
+      void sendAuthorizedMutation(
+        { type: "DELETE_TREND", tripId: activeTripId, id },
+        [deleteTrendAction(id)]
+      );
+    },
+    [activeTripId, sendAuthorizedMutation]
+  );
+
+  const toggleTrendDone = useCallback(
+    (id: string) => {
+      if (!activeTripId) return;
+      void sendAuthorizedMutation(
+        { type: "TOGGLE_TREND_DONE", tripId: activeTripId, id },
+        [toggleTrendDoneAction(id)]
+      );
+    },
+    [activeTripId, sendAuthorizedMutation]
+  );
+
   const value = useMemo<PocketTripContextValue>(
     () => ({
       state: providerState.store,
@@ -793,6 +870,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       activeItinerary,
       activePlaces,
       activeExpenses,
+      activeTrends,
       isHydrated: providerState.isHydrated,
       isSyncing,
       lastSyncedAt,
@@ -816,6 +894,10 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       addExpense,
       updateExpense,
       deleteExpense,
+      addTrend,
+      updateTrend,
+      deleteTrend,
+      toggleTrendDone,
       syncWithDatabase: pullFromDatabase,
     }),
     [
@@ -832,6 +914,7 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       activeItinerary,
       activePlaces,
       activeExpenses,
+      activeTrends,
       authenticateUser,
       logoutUser,
       setActiveTrip,
@@ -852,6 +935,10 @@ export function PocketTripProvider({ children }: { children: ReactNode }) {
       addExpense,
       updateExpense,
       deleteExpense,
+      addTrend,
+      updateTrend,
+      deleteTrend,
+      toggleTrendDone,
       pullFromDatabase,
     ]
   );

@@ -8,6 +8,7 @@ export function createEmptyStoreData(): PocketTripStoreData {
     itineraryItems: [],
     places: [],
     expenses: [],
+    trends: [],
     members: [],
     currentMemberIdByTrip: {},
   };
