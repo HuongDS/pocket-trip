@@ -209,6 +209,9 @@ export async function ensureDatabaseSchema(): Promise<void> {
           created_at TEXT NOT NULL,
           sort_index INTEGER NOT NULL DEFAULT 0
         );
+
+        ALTER TABLE pockettrip_trends
+          ADD COLUMN IF NOT EXISTS sort_index INTEGER NOT NULL DEFAULT 0;
       `);
 
       // Non-destructive backfill for existing records (preserves all existing rows!)
